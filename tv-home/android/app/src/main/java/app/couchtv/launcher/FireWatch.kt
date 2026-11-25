@@ -6,13 +6,16 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 
@@ -49,6 +52,47 @@ class FireWatch : AccessibilityService() {
     private var stockAt = 0L
     private var ownAt = 0L
     private var otherAt = 0L
+    /**
+     * Waking up (#flash). A Sony Bravia (Android 12) opens the Google home itself when it comes out of
+     * standby, and the Google screensaver opens it when it ends; the Google home then opens itself a
+     * second time about a second later. Waiting for its window cost 1 to 3 s of the Google home on
+     * screen. So the watch now acts on the wake itself: the screen turning on (a display listener,
+     * not the late SCREEN_ON broadcast) or the screensaver ending puts couch-tv in front straight
+     * away, but only when couch-tv or the TV's own home was what was in front before, so an app or an
+     * input that was on screen stays. For [WAKE_WINDOW_MS] after that, the TV's own home coming
+     * forward again is put back at once, with no debounce, at most [WAKE_MAX_BACK] times.
+     */
+    private var lastAppPkg: String? = null
+    private var frontAtSleep: String? = null
+    private var displayOn = true
+    private var wakeUntil = 0L
+    private var wakeBacks = 0
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayRemoved(id: Int) {}
+        override fun onDisplayChanged(id: Int) {
+            if (id != Display.DEFAULT_DISPLAY) return
+            val on = runCatching { getSystemService(DisplayManager::class.java).getDisplay(id)?.state == Display.STATE_ON }.getOrDefault(true)
+            if (on == displayOn) return
+            displayOn = on
+            if (!on) { frontAtSleep = lastAppPkg; return }
+            woke("screen on", frontAtSleep)
+        }
+    }
+    private val dreamEnded = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { woke("screensaver ended", lastAppPkg) }
+    }
+
+    private fun woke(why: String, before: String?) {
+        if (CrashGuard.standingAside(this)) return
+        val ours = before == packageName || before in STOCK_HOMES
+        Log.i("couchtv.firewatch", "$why (in front before: $before)" + if (ours) ": couch-tv in front" else ": left as it was")
+        if (!ours) return
+        wakeUntil = SystemClock.elapsedRealtime() + WAKE_WINDOW_MS
+        wakeBacks = 0
+        startHome()
+    }
+
     private val recheck = Runnable {
         recheckPending = false
         if (shouldRecheckBringBack(stockInFront, stockAt, ownAt, otherAt) && !CrashGuard.standingAside(this)) bringBack()
@@ -80,6 +124,11 @@ class FireWatch : AccessibilityService() {
             serviceInfo = serviceInfo.also { it.flags = it.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS }
         }
         homeClasses = homeActivitiesOf(this)
+        runCatching { getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, handler) }
+        runCatching {
+            val f = IntentFilter(Intent.ACTION_DREAMING_STOPPED)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(dreamEnded, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(dreamEnded, f)
+        }
         Log.i("couchtv.firewatch", "the Home button watch is connected")
         // The TV's own home can come up before this service is bound, and then its window event is
         // never seen (issue #44: Amazon's home sat on screen about 30 s at boot). The service has no
@@ -99,6 +148,8 @@ class FireWatch : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         connected = false
+        runCatching { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) }
+        runCatching { unregisterReceiver(dreamEnded) }
         handler.removeCallbacks(recheck)
         recheckPending = false
         return super.onUnbind(intent)
@@ -116,12 +167,19 @@ class FireWatch : AccessibilityService() {
         // Kept for the re-check (#175): a window event from an app that is closing arrives after the
         // TV's home has come forward, and must not hide that the home is what is in front.
         val now = SystemClock.elapsedRealtime()
+        if (pkg != null && pkg !in PASSING) lastAppPkg = pkg
         if (stockInFront) stockAt = now
         else if (pkg == packageName) ownAt = now
         else if (pkg != null) otherAt = now
         amazonInFront = stockInFront && e.packageName?.toString() == AMAZON_HOME
         if (!stockInFront) return
         if (CrashGuard.standingAside(this)) return
+        if (now < wakeUntil && wakeBacks < WAKE_MAX_BACK) {
+            wakeBacks++
+            Log.i("couchtv.firewatch", "the TV's own home came forward again just after the wake: couch-tv back in front")
+            bringBack()
+            return
+        }
         val wait = DEBOUNCE_MS - (System.currentTimeMillis() - last)
         if (wait > 0) {
             // Skipped as a repeat press. Some Google TVs (seen on a Xiaomi) keep the Google home as the
@@ -198,6 +256,10 @@ class FireWatch : AccessibilityService() {
         private const val FRONT_CHECK_MS = 800L   // Android 10: how long to wait before checking the move worked
         private const val DEBOUNCE_MS = 1200L   // one jump per press, not one per event
         private const val BOOT_WINDOW_MS = 2 * 60_000L
+        private const val WAKE_WINDOW_MS = 5_000L   // how long after a wake the TV's own home is put back without the debounce
+        private const val WAKE_MAX_BACK = 4   // and at most this many times, never a loop
+        /** Windows that pass over whatever is in front (the screensaver, the system bars and dialogs): not what was in front. */
+        private val PASSING = setOf("com.google.android.apps.tv.dreamx", "com.android.systemui", "android", "com.google.android.katniss")
 
         /**
          * The watch listed as on in Settings but not bound (what a force-stop leaves behind, the same

@@ -1065,6 +1065,25 @@ html.lighter.theme-night .people, html.lighter.theme-night .qbtn:not(.focus), ht
 html.lighter.theme-night .hint.on { background: rgba(30, 20, 28, 0.62); box-shadow: inset 0 0 0 0.0625rem rgba(255, 210, 220, 0.16); }
 html.lighter.glass { --glass-edge: inset 0 0 0 0.0625rem rgba(255, 255, 255, 0.26); }
 
+/* ================= No blur (home.blur false) =================
+   For a TV whose graphics chip cannot keep up with live blur: measured on a Sony Bravia VH2, the
+   home drew a frame in 46 ms with the blur and the soft drop shadows (both are needed to go: either
+   one alone still left it at 31 to 44 ms) and in 12 ms without them. Unlike Lighter home, the look
+   stays: the same see-through panels, their thin light edges, the white focus rings and the moving
+   tiles. Only the frosting behind the panels and the soft shadows under them go. */
+html.no-blur *, html.no-blur *::before, html.no-blur *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+html.no-blur.theme-night .people:not(.focus), html.no-blur.theme-night .qbtn:not(.focus), html.no-blur.theme-night .grid, html.no-blur.theme-night .ncard:not(.focus) {
+  box-shadow: inset 0 0 0 0.0625rem rgba(255, 210, 220, 0.16), inset 0 0.0625rem 0 rgba(255, 220, 230, 0.14);
+}
+html.no-blur .qbtn.focus { box-shadow: none; }
+html.no-blur .ncard.focus, html.no-blur.glass .ncard.focus { box-shadow: 0 0 0 0.1875rem #fff; }
+html.no-blur.theme-night .app.focus .face, html.no-blur.glass.theme-night .app.focus .face { box-shadow: 0 0 0 0.25rem #fff; }
+html.no-blur .person.focus, html.no-blur .people.head.focus, html.no-blur.theme-night .people.head.focus { box-shadow: 0 0 0 0.1875rem #fff; }
+html.no-blur.glass { --glass-edge: inset 0 0 0 0.0625rem rgba(255, 255, 255, 0.26), inset 0 0.125rem 0.0625rem -0.0625rem rgba(255, 255, 255, 0.6), inset 0 -0.0625rem 0 rgba(255, 255, 255, 0.1); }
+/* menus and the settings panel leaned on the blur to stay readable: a darker ground instead */
+html.no-blur .settings, html.no-blur .smart { background: rgba(10, 8, 12, 0.94); }
+html.no-blur .gear-pop, html.no-blur .app-pop, html.no-blur .people-pop, html.no-blur .sleep-menu, html.no-blur .qbtn.set { background: rgba(28, 24, 30, 0.97); }
+
 /* webOS: LG's pointer is shown over the home (elsewhere the home is arrows only) */
 html.has-pointer body { cursor: default; }
 html.has-pointer .grid > *, html.has-pointer .quick > *, html.has-pointer .people > *, html.has-pointer .app-pop > *, html.has-pointer #sleep-menu > *, html.has-pointer #set-secs > *, html.has-pointer #set-rows > .srow { cursor: pointer; }
@@ -1997,3 +2016,4 @@ html.dock-mac.theme-night .app.hop { animation: dock-hop 520ms 1; }
    Lower than the default so the date clears the quick buttons and never has to slide aside. */
 .pin-clock .scene:not(.s-water) .gclock { left: 0; right: auto; width: 100%; top: 15rem; font-size: 25rem; text-align: center; }
 .pin-clock.theme-night .date { left: 0; right: 0; top: 12rem; text-align: center; }
+

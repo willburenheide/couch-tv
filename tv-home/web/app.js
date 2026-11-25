@@ -402,6 +402,8 @@
     // CSS grid (Android 6 and older, a 1 GB box), where blur, soft shadows and drift make it crawl (#59).
     LIGHTER = typeof ST.lighter === "boolean" ? ST.lighter : typeof HOME.lighter === "boolean" ? HOME.lighter : OLD_ENGINE;
     document.documentElement.classList.toggle("lighter", LIGHTER);
+    // home.blur false: no frosted blur and no soft drop shadows, the rest of the look stays (see app.css, No blur)
+    document.documentElement.classList.toggle("no-blur", HOME.blur === false);
     ambientSync();
     movingTiles();
     // glass app icons (#25): set in Home settings, else home.glass_icons; off unless switched on
