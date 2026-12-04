@@ -79,8 +79,45 @@ class FireWatch : AccessibilityService() {
             woke("screen on", frontAtSleep)
         }
     }
+    /**
+     * Home pressed during the screensaver (Sony Bravia VH2, Android 12). With home.catch_home_key the
+     * press is caught here, but starting couch-tv does not end the screensaver: the screensaver stays
+     * on top and the press seemed to do nothing (Back worked, because Back reaches the screensaver).
+     * So a Home press while it shows sends Back first, which ends it, and puts couch-tv in front
+     * when it has ended (or after [DREAM_HOME_FALLBACK_MS] if the end is never heard).
+     */
+    @Volatile private var dreaming = false
+    private var homeFromDream = false
+    private val dreamHomeFallback = Runnable {
+        if (!homeFromDream) return@Runnable
+        homeFromDream = false
+        Log.i("couchtv.firewatch", "Home during the screensaver: no end heard, couch-tv in front anyway")
+        bringBack()
+    }
     private val dreamEnded = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { woke("screensaver ended", lastAppPkg) }
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.action == Intent.ACTION_DREAMING_STARTED) { dreaming = true; return }
+            dreaming = false
+            if (homeFromDream) {
+                homeFromDream = false
+                handler.removeCallbacks(dreamHomeFallback)
+                if (CrashGuard.standingAside(this@FireWatch)) return
+                Log.i("couchtv.firewatch", "Home during the screensaver: screensaver ended, couch-tv in front")
+                wakeUntil = SystemClock.elapsedRealtime() + WAKE_WINDOW_MS
+                wakeBacks = 0
+                bringBack()
+                return
+            }
+            woke("screensaver ended", lastAppPkg)
+        }
+    }
+
+    private fun homeDuringDream() {
+        homeFromDream = true
+        handler.removeCallbacks(dreamHomeFallback)
+        handler.postDelayed(dreamHomeFallback, DREAM_HOME_FALLBACK_MS)
+        val sent = runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
+        Log.i("couchtv.firewatch", "Home during the screensaver: Back sent to end it ($sent)")
     }
 
     private fun woke(why: String, before: String?) {
@@ -111,7 +148,9 @@ class FireWatch : AccessibilityService() {
         val homeKey = event.keyCode == KeyEvent.KEYCODE_HOME ||
             (isXiaomi() && event.keyCode == KeyEvent.KEYCODE_BUTTON_5 && event.scanCode == XIAOMI_MI_SCAN)
         if (!homeKey || CrashGuard.standingAside(this)) return false
-        if (event.action == KeyEvent.ACTION_UP && event.repeatCount == 0) bringBack()
+        if (event.action == KeyEvent.ACTION_UP && event.repeatCount == 0) {
+            if (dreaming) homeDuringDream() else bringBack()
+        }
         return true
     }
 
@@ -126,7 +165,7 @@ class FireWatch : AccessibilityService() {
         homeClasses = homeActivitiesOf(this)
         runCatching { getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, handler) }
         runCatching {
-            val f = IntentFilter(Intent.ACTION_DREAMING_STOPPED)
+            val f = IntentFilter(Intent.ACTION_DREAMING_STOPPED).apply { addAction(Intent.ACTION_DREAMING_STARTED) }
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(dreamEnded, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(dreamEnded, f)
         }
         Log.i("couchtv.firewatch", "the Home button watch is connected")
@@ -151,7 +190,9 @@ class FireWatch : AccessibilityService() {
         runCatching { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) }
         runCatching { unregisterReceiver(dreamEnded) }
         handler.removeCallbacks(recheck)
+        handler.removeCallbacks(dreamHomeFallback)
         recheckPending = false
+        homeFromDream = false
         return super.onUnbind(intent)
     }
 
@@ -258,6 +299,7 @@ class FireWatch : AccessibilityService() {
         private const val BOOT_WINDOW_MS = 2 * 60_000L
         private const val WAKE_WINDOW_MS = 5_000L   // how long after a wake the TV's own home is put back without the debounce
         private const val WAKE_MAX_BACK = 4   // and at most this many times, never a loop
+        private const val DREAM_HOME_FALLBACK_MS = 1_500L   // Home during the screensaver: put couch-tv in front by then even if its end is not heard
         /** Windows that pass over whatever is in front (the screensaver, the system bars and dialogs): not what was in front. */
         private val PASSING = setOf("com.google.android.apps.tv.dreamx", "com.android.systemui", "android", "com.google.android.katniss")
 
