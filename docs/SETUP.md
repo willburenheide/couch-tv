@@ -2,7 +2,7 @@
 
 This page has every step to put couch-tv on your TV, and to take it off again.
 
-**Before you start:** the easy way is the setup site, [couchtv.sites.underseage.studio](https://couchtv.sites.underseage.studio), from your phone, with the free Setup app on a Mac or Windows computer, or with your AI agent. Not sure about your TV? See [Will it work on my TV?](../README.md#will-it-work-on-my-tv) and [PLATFORMS.md](PLATFORMS.md).
+**Before you start:** the easy way is [couchtv.joshuaseage.com/get](https://couchtv.joshuaseage.com/get/): the TV remote and your phone, or the free Setup app on a Mac or Windows computer, or your AI agent (Claude Code needs a paid Claude plan; any coding AI agent works). First time, and not technical? [START-HERE.md](START-HERE.md) walks Google TV, Android TV and Samsung one step at a time. Not sure about your TV? See [Will it work on my TV?](../README.md#will-it-work-on-my-tv) and [PLATFORMS.md](PLATFORMS.md).
 
 **On this page**
 
@@ -56,7 +56,7 @@ needs the first's TV set up the same way (developer mode on).
 ## What you need
 
 **For every option:**
-- A **Google TV or Android TV** (Android 7.1 or newer; Android 6 is experimental and needs apps built from main for now) with Developer options and debugging on
+- A **Google TV or Android TV** (Android 7.1 or newer; Android 6 needs apps built from main for now) with Developer options and debugging on
   (step 1).
 - A computer on the same Wi-Fi to set it up from: macOS or Linux with **Python 3.11 or newer**
   (`python3 --version`). Missing or older: on macOS `brew install python@3.11` or the installer
@@ -113,7 +113,7 @@ and press **Allow**. You never see it again.
 > 0.10 or older, whose `apply.sh` switched off the Google TV home and its setup app: the TV no longer
 > showed "Allow USB debugging?" for any new computer. Computers allowed before that kept working.
 > The current `apply.sh` leaves both on, but to be safe connect each computer you will use (`check-tv.py <tv address> --adb`, and for option C the
-> app's **Connect ADB**) and press Allow **before** step 6. If it already happened, see "If
+> app's key link: Settings, Phone remote, Set it up, then **Connect**) and press Allow **before** step 6. If it already happened, see "If
 > something is stuck" in [UNINSTALL.md](UNINSTALL.md).
 
 <details>
@@ -168,6 +168,25 @@ python3 -m venv .venv
 .venv/bin/pip install -r bridge/requirements.txt
 cp config.example.json config.json
 ```
+
+`requirements.txt` installs the libraries for every kind of TV, but the bridge only loads the ones
+your TVs use: the Android TV ones (`androidtvremote2`, `adb-shell`) only when a TV in `config.json`
+is an Android or Google TV, `cryptography` only for those, an Apple TV or a Panasonic that asks for
+encryption, and the rest only when the feature that needs them is used. A bridge for, say, one
+Samsung starts with less in memory.
+
+To save disk space (for example on a small Raspberry Pi), you can install `bridge/requirements-core.txt`
+plus only the files your setup uses instead of the full `bridge/requirements.txt`:
+
+- `bridge/requirements-core.txt`: always needed; enough on its own for Samsung, LG, Roku, VIDAA, Vizio, Philips, TiVo, and Vega.
+- `bridge/requirements-android.txt`: add for Android TV, Google TV, or Fire TV.
+- `bridge/requirements-appletv.txt`: add for Apple TV (also covers Wi-Fi discovery for Home Assistant phone setup).
+- `bridge/requirements-panasonic.txt`: add for Panasonic TVs that ask for encryption.
+- `bridge/requirements-photos.txt`: add for photos sent from the phone's Home settings page.
+- `bridge/requirements-mcp.txt`: add for the AI-agent MCP server.
+- `bridge/requirements-airtouch.txt`: add for an AirTouch 5 air conditioner.
+
+For example, a Samsung-only bridge with phone photos only needs `.venv/bin/pip install -r bridge/requirements-core.txt -r bridge/requirements-photos.txt`.
 
 Edit `config.json` (it is private, it never gets committed):
 
@@ -232,7 +251,7 @@ devices on your network: Settings, Apps, Chrome, Permissions, Nearby devices, Al
 To keep the bridge running all the time, use `bridge/examples/couch-tv-bridge.plist.example`
 (macOS) or `bridge/examples/couch-tv-bridge.service.example` (Linux). Both set `CLAUDE_BIN` and a
 `PATH`, because a background service does not see your shell's.
-To run it in Docker on a NAS instead, see [DOCKER.md](DOCKER.md).
+To run it in Docker on a NAS instead, see [DOCKER.md](DOCKER.md). To run it as a Home Assistant app, see [HOME-ASSISTANT.md](HOME-ASSISTANT.md).
 
 <details>
 <summary><b>The macOS service logs <code>No route to host</code>, or a laptop bridge stops</b></summary>
@@ -257,8 +276,8 @@ a show. Put visitors on a guest Wi-Fi network (most routers have one) so they ca
 
 To require a password on your home network, set `"pairing_key"` under `"bridge"` in `config.json`. The
 phone remote pairs once by typing it (or opening `http://your-computer.local:5400/?pair=<key>`), and the
-TV homes carry their key. On a Google TV, Android TV or Fire TV that needs a TV home app newer than
-0.12 (on main, in the next release: build it until then), and the Samsung, LG and Roku apps are built
+TV homes carry their key. On a Google TV, Android TV or Fire TV that needs a TV home app of
+0.13 or newer, and the Samsung, LG and Roku apps are built
 again with the key. See [Switching the pairing key on](CONFIG.md#switching-the-pairing-key-on)
 for how to switch it on and update your TVs.
 
@@ -298,8 +317,8 @@ maker's own) and the setup app stay installed and switched on, so the TV always 
 Home button watch puts couch-tv on top whenever the TV opens its own home, which may flash up for a
 moment first. Only ambient mode (the idle adverts) and any ad trackers you name in `EXTRA_OFF` are
 switched off, and `apply.sh` refuses to switch off anything the TV may need to start. Add
-`PRIVACY=1` to also switch off the known tracking and ad apps it finds (Beta,
-[PRIVACY.md](PRIVACY.md)). Nothing is deleted. It also hands the app your `config.json` settings (people, weather, clock, look, quick
+`PRIVACY=1` to also switch off the known tracking and ad apps it finds
+([PRIVACY.md](PRIVACY.md)). Nothing is deleted. It also hands the app your `config.json` settings (people, weather, clock, look, quick
 buttons) for its built-in copy. **Read the Undo section before you run it.** It is safe to run as
 often as you like, and on a TV set up by couch-tv 0.10 or older it switches the Google TV home and
 the setup app back on ([why](TROUBLESHOOTING.md#if-your-tv-loops-after-a-restart)).
@@ -309,7 +328,7 @@ the setup app back on ([why](TROUBLESHOOTING.md#if-your-tv-loops-after-a-restart
   update (and after you change `config.json`).
 
 **Option A with no computer** (reported by
-[udhava2-stack](https://github.com/udhava2-stack), not tested by us). Apps on the TV and the phone
+[udhava2-stack](https://github.com/udhava2-stack), reported by a user). Apps on the TV and the phone
 do the install instead of `apply.sh`:
 
 1. Do step 1 (developer mode and USB debugging). Step 2 is not needed.
@@ -323,20 +342,21 @@ do the install instead of `apply.sh`:
    It connects to the TV over Wi-Fi with ADB, so the TV asks you to allow it. Open **Setup
    Launcher**, pick couch-tv, then restart the TV.
 
-**Option A with no computer at all, making it the home** (issue #98, on main, in the next release). If couch-tv installed and
+**Option A with no computer at all, making it the home** (issue #98, since 0.13). If couch-tv installed and
 shows up as an app but the Home button still opens the TV's own home, there is no computer step
 left. On a plain Android TV 10 or newer, couch-tv asks Android to make it the home:
 
 - Open couch-tv. The first time, it asks "Make couch-tv your home screen?" Choose Yes, then pick
   couch-tv in Android's own screen and press **Always**. Missed it? Home settings, About, **Make
   couch-tv your home screen** asks again. (The on-TV app, option C, does the same when you press
-  **Use as home screen** on its setup screen.)
+  **Make it my home** on its first setup step.)
 - Some Android TV 11 builds also show **Select a home app** the first time you press Home. Pick
   couch-tv and **Always**.
 - **Home still opens the TV's own home?** Some TVs (a Haier, issue #98) open their own launcher by
-  name and ignore Android's default home. In the on-TV app press **Home button watch** and switch
-  on **Couch TV home watch**: it brings couch-tv back when the TV's own home comes forward. It sees
-  which screen came forward and reads nothing else.
+  name and ignore Android's default home. From a computer, install `couch-tv-ontv-watch.apk` (the
+  plain `couch-tv-ontv.apk` no longer has the watch), then switch on **Couch TV home watch** in the
+  TV's own Settings, Accessibility: it brings couch-tv back when the TV's own home comes forward. It
+  sees which screen came forward and reads nothing else.
 - **Google TV is different.** Google's own home can keep the Home button, so asking Android is not
   enough there. A computer runs `apply.sh` once, which switches on the Home button watch that
   brings couch-tv back when Home opens Google's.
@@ -349,8 +369,9 @@ Good to know:
 - It may switch off the Google TV home. If it does, switch **Google TV Home** and **Setup** back
   on (Settings, Apps, See all apps, Show system apps, Enable) before you restart the TV: on some
   Google TVs a restart without them loops ([why](TROUBLESHOOTING.md#if-your-tv-loops-after-a-restart)). The app does
-  not get your `config.json`. Change the look and the people in
-  [Settings on the TV](../README.md#settings-on-the-tv).
+  not get your `config.json`. Change the look in
+  [Settings on the TV](../README.md#settings-on-the-tv) and add the names on your phone, with no
+  account ([People](TV-HOME.md#people)).
 - If a Google TV update brings the Google home back, run **Setup Launcher** again.
 - To undo, use the TV-remote steps in [Undo](#undo-put-the-google-home-screen-back).
 
@@ -379,7 +400,7 @@ needed: `tv-home/android/gradlew` fetches Gradle 8.11.1 by itself.
    JAVA_HOME=/path/to/jdk-21 ANDROID_HOME=/path/to/android-sdk sh scripts/build-apk.sh
    ```
    It prints where the APKs are (`dist/couch-tv-home.apk`, plus `dist/couch-tv-ontv.apk` for
-   option C, and `dist/couch-tv-sync.apk`, the experimental two TV sync helper,
+   option C, and `dist/couch-tv-sync.apk`, the two TV sync helper,
    [SYNC.md](SYNC.md)). The on-TV app carries the phone remote inside it, so for that one the script builds
    `remote/` first, which needs **Node 20.19 or newer**. `apply.sh` finds `dist/couch-tv-home.apk`
    by itself.

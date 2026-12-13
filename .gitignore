@@ -11,6 +11,9 @@ adbkey.pub
 pair-code*.txt
 token*.txt
 
+# Your own bridge extras, loaded only if the file exists (bridge/server.py, load_private_routes)
+bridge/private_routes.py
+
 # Everything the bridge learns about the people using it
 bridge/data/
 data/
@@ -19,6 +22,7 @@ tv-home/tvs/
 # Builds and tools
 *.apk
 *.aab
+dist-play/
 build/
 .gradle/
 .kotlin/
@@ -43,6 +47,9 @@ platform-tools/
 tv-home/web/backgrounds/mine/*
 !tv-home/web/backgrounds/mine/.gitkeep
 
+# The Loop look's footage (scripts/make-loop.sh writes it here): up to 80 MB of your own or stock video
+tv-home/web/loop/
+
 # Your own app logos for the Samsung home (samsung/build.py)
 samsung/my-logos/
 
@@ -59,3 +66,6 @@ xcuserdata/
 *.p12
 *.cer
 *.certSigningRequest
+
+# the ambient loops as rendered (tv-home/tools/loops/make-loops.mjs); copies go in tv-home/web/backgrounds/
+tv-home/tools/loops/out/

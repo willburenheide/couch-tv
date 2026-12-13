@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- to tell which streaming apps are installed (sideloaded app, not for the Play Store) -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+    <!-- Settings, Undo Couch TV: Android's own "Uninstall?" question for this app only (a normal permission, no prompt) -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- Granted over ADB once, by the app itself, after "Allow debugging?":
          draw over apps lets it open apps from the background with plain intents;
          write secure settings lets it switch wireless debugging back on after a reboot. -->
@@ -35,6 +37,8 @@
 
     <!-- See the TV's own home screens, so the Home button watch can tell a Home press from any other screen (#98). -->
     <queries>
+        <!-- The other Couch TV app, so only the one that holds the home opens at power on (WakeReturn.ownsWake). -->
+        <package android:name="app.couchtv.launcher" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
@@ -49,8 +53,24 @@
             <data android:scheme="https" />
         </intent>
         <package android:name="com.amazon.tv.launcher" />
+        <package android:name="com.amazon.venezia" />
+        <package android:name="com.audible.application.firetv" />
         <package android:name="com.google.android.apps.tv.launcherx" />
         <package android:name="com.google.android.tvlauncher" />
+        <package android:name="com.google.android.leanbacklauncher" />
+        <!-- The Fix it card lists a Settings screen only where this TV has it (WakeReturn.means). -->
+        <intent><action android:name="android.settings.action.MANAGE_OVERLAY_PERMISSION" /></intent>
+        <intent><action android:name="android.settings.USAGE_ACCESS_SETTINGS" /></intent>
+        <intent><action android:name="android.settings.ACCESSIBILITY_SETTINGS" /></intent>
+        <intent><action android:name="android.settings.SETTINGS" /></intent>
+        <!-- The TV's input list for the Input button (Tv.openInputs); Android 11+ hides it otherwise.
+             CVTE TVs: their input player, on the last used input (#320). -->
+        <intent><action android:name="android.settings.TV_INPUT_SETTINGS" /></intent>
+        <intent><action android:name="com.android.tv.action.VIEW_INPUTS" /></intent>
+        <intent><action android:name="com.google.android.tv.action.VIEW_INPUTS" /></intent>
+        <intent><action android:name="android.media.tv.action.SETUP_INPUTS" /></intent>
+        <intent><action android:name="com.cvte.intent.ACTION_TIF_PLAYER" /></intent>
+        <package android:name="com.cvte.tiflauncher" />
     </queries>
 
     <application
@@ -60,7 +80,9 @@
         android:banner="@drawable/banner"
         android:theme="@style/Couch"
         android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:supportsRtl="false">
 
         <!-- The setup screen: the "Couch TV" tile in the TV's app list. -->
@@ -86,6 +108,13 @@
             android:screenOrientation="landscape"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale" />
 
+        <!-- The "Fix it" card shown after Couch TV did not open when the TV was switched on (WakeReturn.kt). -->
+        <activity
+            android:name=".FixItActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:screenOrientation="landscape" />
+
         <!-- OFF by default, so installing never takes over the home button. "Use as home screen" in setup turns it on. -->
         <activity-alias
             android:name=".HomeAlias"
@@ -108,19 +137,21 @@
                 android:value="Local-network server for a phone remote control of this TV" />
         </service>
 
-        <!-- Fire TV only, and only used when "Use as home screen" is on. Window-change events only:
-             it reads no screen content. FireHome switches it on with the secure-settings grant. -->
-        <service
-            android:name=".WatchService"
-            android:exported="false"
-            android:label="Couch TV home watch"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data android:name="android.accessibilityservice" android:resource="@xml/watch_service" />
-        </service>
+        <!-- The home watch (WatchService, an accessibility service) is NOT in this APK: Google Play Protect
+             blocks a sideloaded app that declares one ("App blocked to protect your device"), which stopped
+             the phone only install from Downloader. It is in the "watch" build only
+             (src/watch/AndroidManifest.xml, couch-tv-ontv-watch.apk), for Fire TV and TVs set up from a computer. -->
 
+        <!-- The account link from a computer over ADB (SetupLink.kt): android.permission.DUMP is held by ADB's shell
+             and by no TV app. -->
+        <receiver android:name=".SetupLink" android:exported="true" android:permission="android.permission.DUMP" />
+        <!-- A Matter sharing code from Couch TV Setup over ADB (matter/MatterFromComputer.kt), behind the same DUMP permission. -->
+        <receiver android:name=".matter.MatterFromComputer" android:exported="true" android:permission="android.permission.DUMP" />
+        <!-- About every 15 minutes: puts the watch and the permissions back (SelfRepair.kt). -->
+        <service
+            android:name=".SelfRepair"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

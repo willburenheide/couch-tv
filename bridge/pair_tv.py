@@ -31,8 +31,6 @@ import socket
 import sys
 import time
 
-from androidtvremote2 import AndroidTVRemote
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 import config
@@ -120,6 +118,8 @@ def give_code(cfg, code):
 
 
 async def pair(cfg):
+    # Imported here, not at the top: the --code and --adb runs do not use it (couch-tv#336).
+    from androidtvremote2 import AndroidTVRemote
     code_file, waiting, result = files(cfg["id"])
     host = resolve(cfg)
     os.makedirs(config.DATA, exist_ok=True)  # a fresh clone has no bridge/data yet
@@ -204,7 +204,12 @@ def main():
     cfg = next((t for t in load()["tvs"] if t["id"] == tv_id), None)
     if not cfg:
         sys.exit(f"unknown tv {tv_id}; see config.json")
-    if "--adb" in sys.argv:
+    if cfg.get("adb_only") and not arg("--code"):
+        # A Fire TV on Fire OS has no Android TV Remote protocol to pair with: the TV's
+        # "Allow USB debugging?" is the only pairing, so only the ADB check applies.
+        print(f"{tv_id} is \"adb_only\": no remote pairing to do, checking ADB instead.")
+        ok = asyncio.run(adb_check(cfg))
+    elif "--adb" in sys.argv:
         ok = asyncio.run(adb_check(cfg))
     elif arg("--code"):
         ok = give_code(cfg, arg("--code"))

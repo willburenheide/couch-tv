@@ -186,9 +186,9 @@ def fire_adb_blocks(version):
 
 FIRE_ADB_WARNING = {
     True: " This Fire OS build blocks the TV's own ADB (Amazon's fix for CVE-2024-27350), so option C's phone remote "
-          "cannot press keys or type. For the full phone remote use option B (a computer at home that stays on).",
+          "needs option B (a computer left on at home) to press keys and type.",
     False: " This Fire OS build may still allow the TV's own ADB: the block was seen from 6.7.1.1, 7.6.6.9 and "
-           "8.1.0.3. If option C's phone remote cannot press keys after setup, use option B.",
+           "8.1.0.3. If option C's phone remote does not press keys after setup, use option B (a computer left on at home).",
     None: " Recent Fire OS builds block the TV's own ADB, so option C's phone remote may not press keys or type "
           "(this run could not read the Fire OS version). For the full phone remote use option B.",
 }
@@ -205,6 +205,10 @@ def adb_facts(ip):
         from adb_shell.auth.keygen import keygen
         os.makedirs(os.path.dirname(key), exist_ok=True)
         keygen(key)
+        try:
+            os.chmod(key, 0o600)  # the private key is for this user only
+        except OSError:
+            pass
     dev = AdbDeviceTcp(ip, ADB_PORT, default_transport_timeout_s=20)
     try:
         dev.connect(rsa_keys=[PythonRSASigner(open(key + ".pub").read(), open(key).read())], auth_timeout_s=30)
@@ -271,6 +275,10 @@ def main():
         else:
             homes = ", ".join(HOMES[h] for h in facts["homes"]) or "unknown"
             print(f"  {facts['maker']} {facts['model']}, Android {facts['android']} (API {facts['sdk']}), TV: {facts['tv']}, home apps: {homes}")
+            if facts.get("fire_os") and not (open_ports[6466] or open_ports[6467]):
+                print(f"  Fire OS {facts['fire_os']}: no Android TV Remote protocol on this TV (ports 6466 and 6467 are closed),")
+                print("  so option B's bridge drives it over ADB instead. Put \"adb_only\": true on this TV in config.json")
+                print("  (docs/CONFIG.md, The TVs); bridge/pair_tv.py then skips the code pairing and only checks ADB.")
             rs = facts.get("remote_service") or ""
             if rs:
                 print(f"  Android TV Remote Service: {rs}")
@@ -291,18 +299,18 @@ def main():
                           "at home opens each time the TV comes on (docs/LG.md, run on many real LGs), or as an app on its own "
                           "with no computer left on (docs/LG.md, the app only path), or plug in a Google TV box for everything."}
     elif open_ports[8060] and not android:
-        verdict = {"A": "no", "B": "Roku path (built, not yet tried on a real Roku): docs/ROKU.md", "C": "no",
+        verdict = {"A": "no", "B": "Roku path (built from Roku's documentation; tell us how it goes): docs/ROKU.md", "C": "no",
                    "why": "Roku: no Android apps and a locked home screen. couch-tv can go on as a Roku channel that a computer "
-                          "at home opens each time the TV comes on (docs/ROKU.md, built from Roku's documentation and tested "
-                          "against a stand-in, not yet on a real Roku), or plug in a Google TV box for everything."}
+                          "at home opens each time the TV comes on (docs/ROKU.md, built from Roku's documentation; "
+                          "tell us how it goes on your Roku), or plug in a Google TV box for everything."}
     elif (open_ports[36669] or open_ports[36668]) and not android:
-        verdict = {"A": "no", "B": "VIDAA path (built, not yet tried on a real VIDAA TV): docs/VIDAA.md", "C": "no",
+        verdict = {"A": "no", "B": "VIDAA path (tell us how it goes on your TV): docs/VIDAA.md", "C": "no",
                    "why": "Hisense VIDAA: no Android apps and a locked home screen. couch-tv can open itself in the TV's "
-                          "browser each time the TV comes on, with a computer at home (docs/VIDAA.md, tested against a "
-                          "stand-in only, not yet on a real VIDAA TV), or plug in a Google TV box for everything."}
+                          "browser each time the TV comes on, with a computer at home (docs/VIDAA.md, tell us how it "
+                          "goes on your VIDAA TV), or plug in a Google TV box for everything."}
     elif open_ports[1925] and not open_ports[1926] and not android:
         page = (saphi or {}).get("browser")
-        verdict = {"A": "no", "B": "Philips Saphi path, New (Beta): phone remote" + (
+        verdict = {"A": "no", "B": "Philips Saphi path, New: phone remote" + (
                        ", and couch-tv's page opens in the TV's browser" if page else " only (no browser listed)")
                    + ": docs/PHILIPS-SAPHI.md", "C": "no",
                    "why": "An older Philips Linux TV (Saphi): no Android apps and a locked home screen. With a computer at "
@@ -314,27 +322,26 @@ def main():
         verdict = {"A": "no", "B": "Philips Titan OS path, phone remote only (the read only check has run on one real TV, pairing has not): "
                               "docs/PHILIPS-TITAN.md", "C": "no",
                    "why": "Philips on Titan OS (or an older Philips Linux TV): no Android apps and a locked home screen. The "
-                          "phone remote and the assistant can drive it with a computer at home (docs/PHILIPS-TITAN.md, tested "
-                          "against a stand in only). couch-tv's home cannot open on it without a Titan app, so plug in a "
+                          "phone remote and the assistant can drive it with a computer at home (docs/PHILIPS-TITAN.md, tell us how it goes). couch-tv's home needs a Titan app, from Titan's store or a Titan developer account, so for now plug in a "
                           "Google TV box for everything."}
     elif vizio:
-        verdict = {"A": "no", "B": "VIZIO path, New (Beta): phone remote, power, volume, inputs and opening apps: "
+        verdict = {"A": "no", "B": "VIZIO path, New: phone remote, power, volume, inputs and opening apps: "
                               "docs/VIZIO.md", "C": "no",
                    "why": "VIZIO SmartCast or VIZIO OS: no Android apps, no browser and a locked home screen. With a computer "
-                          "at home the phone remote and the assistant can drive it (docs/VIZIO.md, tested against a stand in "
-                          "so far). couch-tv's own home cannot open on a VIZIO, so plug in a Google TV box for everything."}
+                          "at home the phone remote and the assistant can drive it (docs/VIZIO.md, its home has run on one set). "
+                          "couch-tv's own home opens in a VIZIO's web view only when you run the script, so plug in a Google TV box for everything."}
     elif open_ports[55000] and not android:
-        verdict = {"A": "no", "B": "Panasonic path (New, Beta): docs/PANASONIC.md", "C": "no",
+        verdict = {"A": "no", "B": "Panasonic path (New): docs/PANASONIC.md", "C": "no",
                    "why": "Panasonic Viera (My Home Screen or older): no Android apps and a locked home screen. couch-tv "
                           "can open itself in the TV's browser each time the TV comes on, with a computer at home, and the "
-                          "phone remote works (docs/PANASONIC.md, Beta: first run scripts/panasonic-check.py, it only reads). "
+                          "phone remote works (docs/PANASONIC.md: first run scripts/panasonic-check.py, it only reads). "
                           "Or plug in a Google TV box for everything."}
     elif open_ports[56789] and not android:
-        verdict = {"A": "no", "B": "TiVo OS path (New, Beta): docs/TIVO.md", "C": "no",
+        verdict = {"A": "no", "B": "TiVo OS path (New): docs/TIVO.md", "C": "no",
                    "why": "A TV built by Vestel that answers Smart Center: TiVo OS (JVC, Telefunken and others) or an older "
                           "Vestel system. No Android apps and a locked home screen. With a computer at home the phone "
                           "remote works, and couch-tv opens itself in the TV's browser each time the TV comes on, from a "
-                          "Speed Dial tile you add once (docs/TIVO.md, Beta, run on one real JVC so far: first run "
+                          "Speed Dial tile you add once (docs/TIVO.md, run on one real JVC so far: first run "
                           "scripts/tivo-check.py, it only reads). Or plug in a Google TV box for everything."}
     elif not android:
         verdict = {"A": "no", "B": "no", "C": "no", "why": "Not an Android TV as far as the network shows (no Android TV remote, no ADB)."}
@@ -351,7 +358,7 @@ def main():
         if fire:
             verdict["why"] += FIRE_ADB_WARNING[blocks]
             if blocks:
-                verdict["C"] = "yes, but the phone remote cannot press keys or type"
+                verdict["C"] = "yes, with option B (a computer left on at home) for the phone remote to press keys and type"
         if not adb_open:
             verdict["why"] += " ADB on a fixed port is off for now: every option needs Developer options and debugging switched on (docs/SETUP.md step 1)."
     print(f"A. TV home only:            {verdict['A']}")

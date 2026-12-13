@@ -38,15 +38,78 @@ Shown with sample shows and sample people. On your TV, "keep watching" fills fro
 actually watch: per TV and per person (with options B and C), up to 10 shows, newest first.
 With option A it is Android's own Watch Next list, the same for everyone on that TV.
 
+Switched on in Home settings, Look (Keep watching follows the app) or with `home.shelf_follows_app`
+(off unless you ask), the row follows the remote: on an app tile it shows only what you watched in
+that app, as "Recently on Netflix", and under the YouTube tile the videos you watched there (with the
+bridge, option B), which the row never shows otherwise. It stays that way while you go up from the tile
+into the row, and the whole row comes back on any other tile, or anywhere else on the home. An app with
+nothing on the go leaves the whole row where it is.
+
+## The Loop look
+
+Home settings, Look, **Loop** (or `home.look` `"loop"`): the background is one short clip of a place,
+looping, and the home is a caption set on it. A centred clock under the date line, bare 320 by 180
+thumbnails in the Keep watching row with the title and the app under each, and a row of 112 px app
+icons with no bar behind them. Nothing animates but the clip and the element gaining focus (a scale,
+160 ms in and 120 ms out). The scenes, the glass clock, the drift and the ambient lighting of the Night
+look are not drawn in it. The focus is a white platter with a 3 px ring outside a 2 px dark gap. The
+small accent (the progress bar, the Now playing dot, a running sleep timer's minutes) follows the
+weather: blue for rain, violet for a storm, grey for fog, and on a clear sky the colour of the sun's
+time of day.
+
+**What it needs.** The bridge (option B) serves the clip from its `loop/` folder, and `make-loop.sh`
+makes the files from one clip of your own or a free stock clip: the same picture graded four ways
+(dawn, day, dusk, night), a small blurred copy of each and two posters each. How to make them, and what
+the bridge tells the home about them (`home.loop` in `config.js`), is in [LOOP.md](LOOP.md). With
+**Follow the sun** on (Look, Follow the sun) the home picks the variant from the sun's height where you
+are, the same way the Night scenes do, and changes at the clip's loop boundary with a plain cut, never
+while the remote is moving; with it off the day grade plays all day. Without the files (no bridge, or
+`make-loop.sh` not run yet) the look shows its scrim over a dark ground and still works; in a preview
+(`index.html?mock=1&look=loop`) the night scene's photo stands in for the clip. A couch-tv Studio design
+is not drawn in this look (it shows again in the other looks), and Home settings leaves out the Glass
+panels and Mac-style dock rows here, since the look has its own. While Smart Idle's OLED Ambient Clock
+or a kids mode home covers it, the clip pauses.
+
+**The dock** is centred on the screen, as in the Night look; the Keep watching row above it stays on the
+left edge. Down from a card lands on the dock tile nearest under it, and Up from the dock goes back to
+the card you were on.
+
+**The clock behind the peak.** Made from a photo with `make-loop.sh --matte` (the lake peak's own
+cut-out works), the clock sits slightly behind the mountain, as in the original design: a cut-out of
+what stands in front of the sky is drawn over the clock's lower part and moves with the slow push, in
+step with the video. The clock and the date line sit 80 px lower then. It needs a photo (a clip's own
+motion cannot be followed), the matte, and the bridge; without them the clock is in front, where it
+always was. [LOOP.md](LOOP.md), the depth effect.
+
+**What is glass, and why only there.** The two quick buttons at the top right are frosted glass: the
+blurred copy of the clip plays in a second, tiny `<video>` behind them and shows only through a mask the
+shape of the buttons, so the TV never blurs anything per frame (a live `backdrop-filter` over video
+redraws the blur every frame, which is why Lighter home removes it elsewhere). Everything else, the
+toast, the plates where a show has no picture, the Settings and More apps tiles, the people switcher,
+the menus and the More apps panel, is a plain dark tint with a light rim. Measured on a Fire TV Cube
+(2 GB, Fire OS 7) in the real launcher: the sharp 720p clip alone took the launcher to about 156 MB
+(80 MB of it GPU textures) at 21 percent CPU with no dropped frames, about 100 MB under the home's
+peak today; the blur copy masked to the two buttons added about 2 MB and 10 percent CPU; the same mask
+at the size of a toast added 18 MB and made the compositor run every frame. So the glass stops at the
+buttons. `home.loop.blur` false, or a blur file that will not play, leaves the buttons on the plain
+tint too.
+
+**Lighter home** in this look plays no blur copy, uses the darker tint, and sets every duration to 0,
+so nothing glides; the toast keeps its fade.
+
+While an app or the screensaver is in front, or the screen is off, both clips let go of their files and
+decoders and the poster stays, so the home costs the TV about as much as a still; they load again when
+the home comes back.
+
 ## Finding every app
 
-On main, in the next release. Only part of your apps fit in the dock on some TVs. Press **Down** on
+Since 0.13. Only part of your apps fit in the dock on some TVs. Press **Down** on
 the dock's bottom row to open the full apps view (the same one **More apps** opens), with the
 outline on the app you were on. Back returns to the dock on that app.
 
 ## Kids mode
 
-New, on main, in the next release, and optional: it is off unless you set it up, and a household
+New, since 0.13, and optional: it is off unless you set it up, and a household
 with no kids profile sees no change at all.
 
 Make someone a kids profile and their home becomes one shelf of shows you chose, from any of the
@@ -76,9 +139,9 @@ setup page on the TV also offers it, as an optional step.
   "kids_mode": { "pin": "2580", "shows": ["Bluey", { "title": "Peppa Pig", "service": "abc-iview" }], "apps": ["abc-iview"] } }
 ```
 
-### What it cannot do
+### What it leaves to you
 
-What it cannot do, plainly: once a show is open, your child is inside Netflix (or iview, or Disney+)
+What it leaves to you, plainly: once a show is open, your child is inside Netflix (or iview, or Disney+)
 and can browse anything that app offers. Pair kids mode with the app's own kids profile and limits:
 
 - Netflix's Kids profile with its maturity rating and title blocking (Profile and Parental Controls,
@@ -93,7 +156,7 @@ against someone with a computer on your Wi-Fi.
 
 On an Apple TV it is in Couch TV, with the bridge, and Apple's own TV button still opens Apple's
 home, so pair it with Apple's Restrictions: [APPLE-TV.md](APPLE-TV.md#kids-mode) has the steps. Not
-on the Roku channel yet.
+on the Roku channel.
 
 Every setting and the full list of limits: [CONFIG.md](CONFIG.md#kids-mode).
 
@@ -124,15 +187,24 @@ What you change shows when the list closes.
 
 ### Language
 
-English, Español, Español (México), Italiano, Deutsch, Français, Türkçe, Srpski (latinica), Polski (on main,
-in the next release), Português (Brasil) (on main, in the next release), Čeština (on main, in the next release), Hebrew (עברית with full RTL layout, on main, in the next release), Arabic (العربية with full RTL layout, on main, in the next release) and Romanian (Română, 24-hour clock). Until one is picked here (or in
+English, Español, Español (México), Italiano, Deutsch, Français, Türkçe, Srpski (latinica), Polski (since 0.13), Português (Brasil) (since 0.13), Čeština (since 0.13), Hebrew (עברית with full RTL layout, since 0.13), Arabic (العربية with full RTL layout, since 0.13) Romanian (Română, 24-hour clock), Simplified Chinese (简体中文, 24-hour clock) and Korean (한국어). Until one is picked here (or in
 `config.json`), the home speaks the TV's own language if it is one of these, else English. More on
 each language: [Languages](#languages).
 
 ### Location
 
-Type a town or city with the TV's on-screen keyboard (or the phone remote's Type), and pick it from
-the places found. It sets the weather's place and time zone.
+The TV's Home settings have no Location page. You set your town on your phone, in Couch TV Studio or
+on your account page, and it reaches the TV:
+
+- **From your phone:** in Home settings, open **Set up from your phone**, scan the code and pick your
+  town on the page that opens.
+- **In Couch TV Studio:** tap a weather widget, open **Your details**, pick your town, then choose
+  **Send to my TV**.
+- **On your account page:** sign in at couchtv.joshuaseage.com/account, open **Your home** and pick
+  your town.
+
+A widget's own Place, Beach or Where to setting on the TV still lets you search for a town with the
+on-screen keyboard. Your town sets the weather's place and time zone.
 
 The place search is Open-Meteo's, free and with no key. Each place shows what it belongs to (its
 municipality, province or county, and region), so towns with the same name can be told apart; in
@@ -144,23 +216,44 @@ Italian the places in Italy come first, in German the places in Germany.
 - °C or °F.
 - Check every 15, 30 or 60 minutes.
 
-Open-Meteo is the only weather provider for now. On main, in the next release: **Ambient weather
+Open-Meteo is the only weather provider for now. Since 0.13: **Ambient weather
 effects** (light rain, snow and fog over the scenes), off to start.
+
+**Shabbat times** (off to start): a card at the start of the Keep watching row with this week's candle
+lighting, then havdalah and the parsha (or the Yom Tov, in a week without one). It uses the town you set
+for your home (on your phone, in Studio or on your account page), so there is nothing else to set up, and the TV asks
+[Hebcal](https://www.hebcal.com/shabbat) itself once an hour (18 minutes before
+sunset; no computer needed). The times are the town's own, whatever zone the TV is in, and follow the
+12 or 24 hour clock. Or `home.shabbat: true` in `config.json`. Shabbat times by Hebcal.com (CC BY 4.0).
+
+**Shabbat look** (on with Shabbat times, or `home.shabbat_look: false` to keep only the card): from candle
+lighting to havdalah the whole home takes on candlelight. A warm glow comes up from below the scene, the
+scene and the glass panels turn gold, and two flickering candles with "Shabbat Shalom · Havdalah 5:16 pm"
+sit over the date. At havdalah it goes back by itself. Lighter home keeps the flames still.
 
 ### Look and scenes
 
-- Night scenes or Classic.
+- Night scenes, OLED Cinema, Classic or Loop (see [The Loop look](#the-loop-look)).
 - Which scenes take turns, in what order, how many seconds each.
 - A 12 or 24 hour clock. Until you pick one, an Android TV home follows the TV's own setting (System, Date and time), then the language.
 - Glass panels and a video background: see [Glass and video](#glass-and-video).
 - Your own photos: see [Your own photos](#your-own-photos).
 
-On main, in the next release:
+Since 0.13:
 
 - An **OLED Cinema** look (the Classic grid on pure black).
 - **Follow the sun** (the scene follows dawn, day, sunset and night where you are).
 - **Lighter home** for a slow box that stutters.
-- **Moving tiles** (switch it off if the slowly swaying focused tile flickers on an older TV).
+- **Moving tiles** (switch it off if the slowly swaying focused tile flickers on an older TV). The sway and the light that slides across the focused tile now hold still 6 s after the focus last moves, and start again with the next press.
+- **Lighter home turns itself on on a low end TV** (it measures itself once a week) unless you have chosen in Home settings or with `home.lighter` ([CONFIG.md](CONFIG.md)).
+
+Since 0.13.9:
+
+- **Lighter home checks 4 GB TVs too**, and the frames while the focus moves along a row, not only at rest. Slow means slow for that screen (a smooth 30 Hz screen is fine), the first 30 s after the home opens do not count, and a stutter while moving needs a second start within a week before Lighter home goes on. When it turns itself on the home says so once: "This TV is a bit slow, so Lighter home is on. Home settings, Look and scenes to change it."
+- **Moving tiles** and **Mac-style dock** say "Off while Lighter home is on" when Lighter home holds them off. OK asks "Turn off Lighter home?", and a second OK turns Lighter home off and the switch on.
+- **Show the clock**: off hides the clock in every look (the big scene clock in Night too), and the date moves up into its place. Not there with a couch-tv Studio design, which shows its own clock (`home.show_clock`).
+- **Christmas theme**: off by default. Adds a subtle warm evergreen vignette, top-edge string lights, a `"Merry Christmas"` greeting, warm gold accents, and gentle background snow to the Night scenes and Classic looks (`home.christmas_look`). Leaves OLED Cinema and Loop unchanged, and skips snow and animations under Lighter home.
+- **Sharp pictures on a 4K TV**: Auto (the 4K copies of the built-in pictures when the screen is drawn at 4K), Off (the 1080 copies, for a 4K TV that stutters) or Always (also on a 4K TV that draws its interface at 1080, where the scenes looked soft). Always uses more memory: about 65 MB more on a TCL 75C6K (`home.hi_res`).
 
 Look also holds **Now playing**, **Show Keep watching** and **Sound**: see [Now playing](#now-playing).
 
@@ -171,7 +264,15 @@ same order as holding OK on the dock and the phone's Arrange apps.
 
 ### People
 
-Add, rename, remove and reorder who is watching.
+Who is watching is no longer changed in Home settings on the TV (since 0.13.16). Change the names:
+
+- **Couch TV home with no computer** (option A): on your phone, with no account. On the TV open
+  Settings, **Set up from your phone**, scan the code, then **People**: add, rename, remove and
+  reorder, up to 12. The last person stays (rename them instead). This is on the phone page from the
+  first release after 0.13.24.
+- **With a computer or the on-TV app** (options B and C): the phone remote, TV, **People**.
+- **With a Couch TV account** (optional): add them under Your home, and a design you send to the TV
+  brings them. Those names are changed in the account, and the phone page shows them as they are.
 
 ### Quick buttons
 
@@ -185,7 +286,7 @@ Choose which of these buttons show, and in what order:
 - Network (needs the on-TV app)
 - screensaver
 
-On main, in the next release:
+Since 0.13:
 
 - **Soundscape** (rain, fireplace, ocean or brown noise made on the TV).
 - **Screen off** (the picture goes dark while sound and the sleep timer carry on).
@@ -222,8 +323,20 @@ Unknown sources).
 
 Only the app from the Releases page updates this way. A copy built on your own computer, for example
 with your own scenes, says so and is updated the way you installed it. It still looks for new
-releases and keeps the dot and the line, so you hear when one is out. The on-TV app (option C) does
-not do this yet.
+releases and keeps the dot and the line, so you hear when one is out.
+
+**The on-TV app (option C)** looks the same way (asked once, then weekly, or Check for updates now).
+When its own link to the TV is connected (the phone remote can press keys), **Update to ...** downloads
+the release, checks it the way the launcher does and installs it over that link (ADB's shell user,
+`pm install -r`), then opens Couch TV again if it was on screen when the install started; it still leaves out Android's install permission, so
+Google Play Protect has nothing new to stop. Without the link (never connected, or a Fire TV that
+blocks it) or after a try that failed, **Home settings, About, Update couch-tv** shows the version
+line, and OK opens the exact steps, with a QR code that opens them on a phone: Downloader and its code 8180170 for
+`couch-tv-ontv.apk` (with the full address as a fallback), or `adb install -r` from a computer for
+`couch-tv-ontv-watch.apk`. Your settings stay. If Downloader says App not installed, the TV is
+usually short of space: the steps say to delete the old couch-tv-ontv files in Downloader's Files and
+type the code again. The launcher shows the same Update couch-tv row in About, which opens its
+Updates page.
 
 ### About
 
@@ -283,11 +396,19 @@ from a web address instead (a JPEG or PNG on the internet, which the TV loads ea
 app (option C) only takes web addresses.
 
 Your photos take turns with the scenes and replace the Classic look's own. The home keeps up to 20
-photos (50 on main, in the next release).
+photos (50 since 0.13).
+
+A web address that does not open as a photo says why, under the **Add a photo from a web address** row,
+and it stays there until the next try: the site answered with an error (404 and the like), the link opens
+a web page instead of the photo (open the photo on its own and copy that address, which usually ends in
+.jpg or .png), the site will not let a TV show its photos, the photo is too big for a TV (more than 6000
+pixels across or 30 MB), or the link took too long to answer. A photo that was added but later does not
+open on the home says so on its own Remove photo row. Thanks to the XGIMI Horizon 20 Max owner who found
+it said nothing.
 
 ## Your own app icons
 
-On main, in the next release. Google TV and Android TV (options A and B). A picture you make for an
+Since 0.13. Google TV and Android TV (options A and B). A picture you make for an
 app shows in place of the app's own icon on the dock and on its Keep watching badge, and in place of
 its banner in the Classic grid and More apps: one style for every app, a logo the app ships too
 small or soft, or a different look for an app that has none. Apps with no picture of yours keep
@@ -308,8 +429,15 @@ They go in the home's own folder on the TV (`Android/data/app.couchtv.launcher/f
 the home loads them straight away (the same as Home settings, About, Restart home). Taking the home
 off the TV takes them with it.
 
+- **Icon style** (Home settings, Look, or `home.icon_set`, since 0.13.9) draws the home's own tiles,
+  Settings, More apps, Inputs and Screens, in one of couch-tv's icon sets: Standard, Line, Solid, Two
+  tone, Colour tile, Glass or Playful. Your app pictures are not changed by it.
 - **Glass app icons** draws your picture in glass like the rest. Switch it off (Look) to see your
   pictures as they are.
+- **Input tiles** (`home.inputs`, a console on an HDMI port) take a picture the same way: name it
+  `icons/input.<name>.png` after the tile's name, in lower case with anything but letters and digits as
+  `_` (`"PS5"` is `icons/input.ps5.png`, `"Xbox Series X"` is `icons/input.xbox_series_x.png`). Without one
+  the tile keeps its drawn icon. An input's `image` in `config.json` still wins over it.
 - The phone remote's app grid keeps the apps' own icons.
 - The on-TV app (option C), LG, Samsung, Roku and the rest keep the apps' own icons.
 
@@ -320,16 +448,17 @@ and its cover, with previous, play or pause and next (the remote's own media key
 look it is the first card of the Keep watching row; in Classic it sits under the quick buttons. A
 paused song stays for ten minutes.
 
-It needs option B or C: Android does not let an ordinary app see what other apps play, so option A
-has no card. Home settings, Look, Now playing switches it off. The cover comes from Apple's free
-music search. Thanks alonmustafa (#31).
+General media support uses option B or C. On Android TV with option A, `home.spotify_player` and
+Android's Notification access can show and control Spotify's active TV session. Home settings,
+Look, Now playing switches the card off. The bridge gets covers from Apple's free music search.
+Thanks alonmustafa (#31).
 
-On main, in the next release: a full screen Now playing view with the album art, off to start (#84).
+Since 0.13: a full screen Now playing view with the album art, off to start (#84).
 
-**Show Keep watching** (Home settings, Look, or `home.keep_watching`, on main, in the next release):
+**Show Keep watching** (Home settings, Look, or `home.keep_watching`, since 0.13):
 switch it off to hide the whole row and stop fetching it.
 
-**Start on** (Home settings, Look, or `home.start_focus`, on main, in the next release): where the
+**Start on** (Home settings, Look, or `home.start_focus`, since 0.13): where the
 remote starts when you press Home. Profiles is as before, Keep watching starts on the first show
 card, and Apps starts on the first app (thanks nidhalmouldi, #211, and ekagra-codes, #212).
 
@@ -337,7 +466,7 @@ card, and Apps starts on the first app (thanks nidhalmouldi, #211, and ekagra-co
 
 ## Custom cards
 
-On main, in the next release. Your own cards on the home, without changing couch-tv: the solar
+Since 0.13. Your own cards on the home, without changing couch-tv: the solar
 panels' output today, bin night, the surf, a family message. couch-tv reads a small JSON file and
 shows what is in it at the end of the Keep watching row. It only shows them: it never runs anything
 from the file, so whatever writes the file is up to you (a script on a Raspberry Pi, a GitHub
@@ -393,7 +522,7 @@ They look like the shows: glass cards on the Night look, tiles on Classic, and t
 like any other card in the row. With Keep watching switched off, or with nothing to keep watching, the
 row stays for your cards and its heading says "Your cards". There is no switch in Home settings: take
 `home.custom_cards` out of `config.json` to hide them. It works wherever the home is this web page
-(Android and Google TV, LG, Samsung, the on-TV app); the Roku and Apple TV homes do not show them yet.
+(Android and Google TV, LG, Samsung, the on-TV app); the Roku and Apple TV homes leave them out.
 
 ## Smart home
 
@@ -423,21 +552,22 @@ They win over `config.json` on that TV; About, Reset home settings goes back to 
 | German | `de` | 24 hour | Yes | Yes |
 | Turkish | `tr` | 24 hour | Yes | Yes |
 | Serbian Latin | `sr-Latn-RS` | 24 hour | Yes | Yes |
-| Polish | `pl` | 24 hour | Yes, on main, in the next release | Yes, on main, in the next release |
-| Dutch | `nl` | 24 hour | Yes, on main, in the next release | Not yet |
-| Hebrew, with full right-to-left layout | `he` | 24 hour | Yes | Not yet |
-| French | `fr` | 24 hour | Yes | Not yet |
-| Czech | `cs` | 24 hour | Yes, on main, in the next release | Yes, on main, in the next release |
-| Brazilian Portuguese | `pt` | 24 hour | Yes, on main, in the next release | Yes, on main, in the next release |
-| Arabic, with full right-to-left layout | `ar` | 12 hour | Yes, on main, in the next release | Not yet |
-| Romanian | `ro` | 24 hour | Yes | Not yet |
+| Polish | `pl` | 24 hour | Yes, since 0.13 | Yes, since 0.13 |
+| Dutch | `nl` | 24 hour | Yes, since 0.13 | |
+| Hebrew, with full right-to-left layout | `he` | 24 hour | Yes | |
+| French | `fr` | 24 hour | Yes | |
+| Czech | `cs` | 24 hour | Yes, since 0.13 | Yes, since 0.13 |
+| Brazilian Portuguese | `pt` | 24 hour | Yes, since 0.13 | Yes, since 0.13 |
+| Arabic, with full right-to-left layout | `ar` | 12 hour | Yes, since 0.13 | |
+| Romanian | `ro` | 24 hour | Yes | |
+| Simplified Chinese | `zh-CN` | 24 hour | Yes | Yes |
+| Korean | `ko` | 12 hour (오전/오후) | Yes | Yes |
 
 The TV home and the phone remote both speak English, Spanish (`es`, for Spain and everyone else),
 Mexican Spanish (`es-MX`: computadora, celular, presionar, clima and the rest), Italian (`it`),
-German (`de`), Turkish (`tr`), Serbian Latin (`sr-Latn-RS`), Czech (`cs`, 24 hour clock, on main, in the next release), Polish (`pl`, on main, in the next release), Brazilian Portuguese (`pt`, on main, in the next release), Dutch (`nl`, TV home only for now, on
-main, in the next release) and Hebrew (`he`, with full right-to-left layout and 24 hour clock, TV
-home only for now), Arabic (`ar`, with full right-to-left layout, TV home only for now, on main, in the next release) and Romanian (`ro`, TV home only for now). The TV home also speaks French (`fr`, 24 hour clock); the phone
-remote has no French yet. Italian, German, Turkish, Serbian, Czech, Polish, Brazilian Portuguese, Dutch, Hebrew and Romanian use a 24 hour clock by
+German (`de`), Turkish (`tr`), Serbian Latin (`sr-Latn-RS`), Czech (`cs`, 24 hour clock, since 0.13), Polish (`pl`, since 0.13), Brazilian Portuguese (`pt`, since 0.13), Dutch (`nl`, TV home only for now, since 0.13) and Hebrew (`he`, with full right-to-left layout and 24 hour clock, TV
+home only for now), Arabic (`ar`, with full right-to-left layout, TV home only for now, since 0.13) and Romanian (`ro`, TV home only for now), and Simplified Chinese (`zh-CN`, 24 hour clock). The TV home and the phone remote also speak Korean (`ko`). The TV home also speaks French (`fr`, 24 hour clock); the phone
+remote has no French. Italian, German, Turkish, Serbian, Czech, Polish, Brazilian Portuguese, Dutch, Hebrew, Romanian and Simplified Chinese use a 24 hour clock by
 default unless you pick 12 hour.
 
 The optional smart-home controls are translated too. The phone has its own choice (TV menu,

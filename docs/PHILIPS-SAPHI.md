@@ -1,6 +1,6 @@
 # couch-tv on an older Philips TV (Saphi)
 
-**New (Beta).** Read this first.
+**New.** Read this first.
 
 - **What you get:** the phone remote (power, keys, volume, inputs, the Claude ask on top of those), and, if
   your set offers it, couch-tv's page opening in the TV's own browser each time the TV is switched on.
@@ -8,7 +8,7 @@
   can show, the remote's Home button still opens Philips's menu, and a page that opens itself is the most
   couch-tv can do on these sets. No "what is playing", no screenshots, no typing from the phone, and apps open
   on their own page, not inside a show.
-- **Beta:** it was built from public notes on Philips's network remote and checked against a pretend Philips
+- **Tested so far:** it was built from public notes on Philips's network remote and checked against a pretend Philips
   on a computer (`tests/philips_standin.py`, Saphi mode). The first real set will probably show something to
   fix. The quickest test takes two minutes and needs nothing installed:
   [PHILIPS-SAPHI-TESTING.md](PHILIPS-SAPHI-TESTING.md).
@@ -67,7 +67,7 @@ What to expect:
 - If the TV lists no browser, nothing opens at power on, Home on the phone presses the TV's own Home, and the
   bridge logs "no couch-tv app and no browser on this TV (remote only)".
 
-Nobody has reported this working on a real set yet. If it does nothing on yours, the phone remote still works.
+No one has reported this working on a real set; tell us how it goes. If it does nothing on yours, the phone remote still works.
 
 ## Setting it up
 
@@ -75,7 +75,7 @@ You need a computer at home that stays on, running the bridge (README, option B)
 
 1. **The TV's address.** Settings, Wireless and networks (or Network), View network settings. Give it a fixed
    address in the router if you can, and note the TV's network (MAC) address on the same screen.
-2. **Wake on LAN.** Without it the TV cannot be switched on from the phone once it is fully off. Look for
+2. **Wake on LAN.** With it the TV switches on from the phone; without it, switch the TV on with its own remote once it is fully off. Look for
    "Switch on with Wi-Fi (WoWLAN)" or similar under the network settings and switch it on. Not every set has
    it, and not every set honours it.
 3. **Check it** (reads only, with the bridge stopped):
@@ -115,22 +115,21 @@ one ([SETUP.md step 5](SETUP.md#step-5-run-the-bridge-option-b)). A guest Wi-Fi 
 
 ## PROTOCOL: what is known, and from where
 
-Nothing on this page has been seen on a real Saphi set by couch-tv yet, so every line is **UNCONFIRMED** until
-a tester's output settles it. The same guesses sit in `PROTOCOL` in `bridge/philips.py`, so one change fixes
+Every line on this page is **to check** on a real Saphi set, and a tester's output settles it. The same guesses sit in `PROTOCOL` in `bridge/philips.py`, so one change fixes
 them.
 
 | What | Status | Source |
 |---|---|---|
-| Non Android Philips sets answer `http://<tv>:1925/<version>/...` with no pairing and no login | UNCONFIRMED | pylips documentation ([Home.md](https://github.com/eslavnov/pylips/blob/master/docs/Home.md)) |
-| The version is `1`, `5` or `6` depending on the model | UNCONFIRMED | pylips documentation |
-| One Saphi 43PUS7607/12 reported API 6.1.0, and PIN pairing was refused | UNCONFIRMED (one owner) | A Home Assistant community forum thread on Saphi |
-| Some Saphi sets have no JointSpace at all | UNCONFIRMED (owners' reports) | The same thread |
-| `GET audio/volume` answered without a login means no pairing is needed | UNCONFIRMED (our reading) | Android sets guard it with the login |
-| `system` lists `browser` in an `activities` list when there is a browser | UNCONFIRMED (one v1 answer seen in public notes) | Public notes on JointSpace `system` answers |
-| `POST activities/browser {"url": ...}` opens that page in the TV's browser | UNCONFIRMED (no user report of it working) | [ha-philipsjs](https://github.com/danielperna84/ha-philipsjs) (its open URL call) |
-| A set with no `powerstate` path counts as on while it answers | UNCONFIRMED (our reading) | v1 has no power path in the notes we read |
+| Non Android Philips sets answer `http://<tv>:1925/<version>/...` with no pairing and no login | To check | pylips documentation ([Home.md](https://github.com/eslavnov/pylips/blob/master/docs/Home.md)) |
+| The version is `1`, `5` or `6` depending on the model | To check | pylips documentation |
+| One Saphi 43PUS7607/12 reported API 6.1.0, and PIN pairing was refused | To check (one owner) | A Home Assistant community forum thread on Saphi |
+| Some Saphi sets have no JointSpace at all | To check (owners' reports) | The same thread |
+| `GET audio/volume` answered without a login means no pairing is needed | To check (our reading) | Android sets guard it with the login |
+| `system` lists `browser` in an `activities` list when there is a browser | To check (one v1 answer seen in public notes) | Public notes on JointSpace `system` answers |
+| `POST activities/browser {"url": ...}` opens that page in the TV's browser | To check (no user report of it working) | [ha-philipsjs](https://github.com/danielperna84/ha-philipsjs) (its open URL call) |
+| A set with no `powerstate` path counts as on while it answers | To check (our reading) | v1 has no power path in the notes we read |
 | `activities/current` and `sources/current` can fail or answer oddly | Expected | Owners' reports; the driver treats them as unknown |
-| Wake on LAN switches on a set in deep standby | UNCONFIRMED (no source says every set does) | Philips's network settings |
+| Wake on LAN switches on a set in deep standby | To check (no source says every set does) | Philips's network settings |
 
 ## What the first tester settles
 

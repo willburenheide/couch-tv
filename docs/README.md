@@ -6,13 +6,15 @@ Every couch-tv guide in one place, grouped by what you want to do.
 
 | Guide | What it is for |
 |---|---|
+| [START-HERE.md](START-HERE.md) | First time? One step at a time for Google TV with a phone, Android TV with a phone, and Samsung with a computer |
 | [SETUP.md](SETUP.md) | Every setup step, from developer mode to the TV home, and how to undo it |
-| [Setup site](https://couchtv.sites.underseage.studio) | Set it up the easy way, from your phone, with the free Setup app or with your AI agent. It also checks whether your TV will work |
+| [Get it on your TV](https://couchtv.joshuaseage.com/get/) | Set it up the easy way: the TV remote and your phone, the free Setup app, or your AI agent. It also checks whether your TV will work |
 | [README](../README.md) | The front page: what couch-tv is and the three options |
 | [AGENTS.md](../AGENTS.md) | Instructions for the AI agent setting couch-tv up for someone who is not technical |
 | [PLATFORMS.md](PLATFORMS.md) | What works on each kind of TV, in full |
 | [TV-COMPATIBILITY.md](TV-COMPATIBILITY.md) | Which TVs work, per platform and per option (A, B and C) |
 | [TV-BRANDS.md](TV-BRANDS.md) | Brands that sell more than one kind of TV, and how to tell which one you have |
+| [PERFORMANCE.md](PERFORMANCE.md) | Measure how the home runs on your TV (frames, memory, cold start) and compare with others |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Fixes for problems seen on real TVs, starting with a TV that loops after a restart |
 | [UNINSTALL.md](UNINSTALL.md) | Take couch-tv off your TV and switch everything back on |
 
@@ -22,11 +24,15 @@ Every couch-tv guide in one place, grouped by what you want to do.
 |---|---|
 | [TV-HOME.md](TV-HOME.md) | Every feature of the TV home and the Home settings |
 | [MAKE-A-SCENE.md](MAKE-A-SCENE.md) | Make your own home scene, with its own glass clock, from any picture |
+| [EDITOR-READY.md](EDITOR-READY.md) | Designing with your own AI: the rules a design meets to be sold or kept in your account, and every widget the editor has |
+| [OWN-WIDGETS.md](OWN-WIDGETS.md) | Make a widget of your own for your TV, and submit it so it can be sold |
 | [REMOTE.md](REMOTE.md) | The phone remote: how it is hosted and how to install it |
 | [REMOTES.md](REMOTES.md) | TV remotes, game controllers and keyboards: which keys do what |
 | [ASK-PROVIDERS.md](ASK-PROVIDERS.md) | Which AI services on-TV mode can use to answer "put on Bluey", and how to set one up |
+| [HOME-ASSISTANT-ASSIST.md](HOME-ASSISTANT-ASSIST.md) | Let the phone's Ask use a Home Assistant conversation agent, and the instructions to give that agent |
 | [IMPORT.md](../bridge/IMPORT.md) | Bring in your past Netflix and YouTube history so the picks start smart (option B) |
-| [SYNC.md](SYNC.md) | Two TVs, one show: play the same show on two TVs in step (experimental) |
+| [SYNC.md](SYNC.md) | Two TVs, one show: play the same show on two TVs in step |
+| [MOVE.md](MOVE.md) | Move what is playing to another TV from the phone remote, and its limits (option B, new) |
 | [UPDATES.md](UPDATES.md) | The full update history, release by release |
 
 ## Configuration and running
@@ -35,6 +41,7 @@ Every couch-tv guide in one place, grouped by what you want to do.
 |---|---|
 | [CONFIG.md](CONFIG.md) | `config.json`, every setting |
 | [DOCKER.md](DOCKER.md) | Run the bridge in Docker on a NAS or any other always-on machine |
+| [HOME-ASSISTANT.md](HOME-ASSISTANT.md) | Run the bridge as a Home Assistant app |
 | [on-tv/README.md](../on-tv/README.md) | On-TV mode (option C): the bridge inside an app on the TV, the remote with no computer |
 | [NO-BRIDGE.md](../NO-BRIDGE.md) | No always-on computer? The two options that need none |
 
@@ -59,6 +66,7 @@ Every couch-tv guide in one place, grouped by what you want to do.
 
 | Guide | What it is for |
 |---|---|
+| [TEST-LAB.md](TEST-LAB.md) | Repeatable software/emulator checks, local compatibility reports, and what still needs a real TV |
 | [HOW-IT-WORKS.md](HOW-IT-WORKS.md) | How the parts fit together, privacy and safety, and the limits |
 | [bridge/API.md](../bridge/API.md) | The TV bridge API: the contract for the phone remote and the TV home |
 | [bridge/DEEPLINKS.md](../bridge/DEEPLINKS.md) | How the bridge opens a show on a Google TV, and what was tested on one TV |

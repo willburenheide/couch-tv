@@ -5,10 +5,11 @@ import { tick } from './haptics.js';
 import * as Ic from './icons.jsx';
 import { TopBar, NowPlaying, Pad, Controls, AskButton } from './Remote.jsx';
 import { Watch } from './Watch.jsx';
-import { AskSheet, MoreSheet, ArrangeSheet, PeopleSheet, Onboarding } from './Sheets.jsx';
+import { AskSheet, MoreSheet, TypeSheet, ArrangeSheet, PeopleSheet, Onboarding } from './Sheets.jsx';
 import { KidsSheet, PinSheet } from './Kids.jsx';
 import { usePullDown, usePageDrag } from './gestures.js';
 import { t, tBridge, useLang, setTvLang } from './i18n.js';
+import { takeDesignFromHash, nonceMatches, sentWords, canSend, NONCE_KEY, dsw } from './designSend.js';
 
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
@@ -140,9 +141,22 @@ export default function App() {
   const loadConfig = () => api.config().then((c) => { if (Array.isArray(c.people)) setPeople(c.people); }).catch(() => {});
   useEffect(() => { api.config().then((c) => { if (Array.isArray(c.people)) setPeople(c.people); if (c.ask && c.ask.enabled === false) setAskOn(false); glass.current.cfg = c.home?.glass_icons === true; glass.current.amtCfg = amount(c.home?.glass_amount) ?? 3; glass.current.focusCfg = c.home?.glass_focus ?? null; showGlass(); }).catch(() => {}); }, []);
   const [who, setWhoState] = useState(() => store.get('tv.who'));
-  // Which TV this phone drives, remembered per phone. null is the bridge's default (living room).
-  const [tvId, setTvIdState] = useState(() => { const id = store.get('tv.tv'); setTvId(id); return id; });
+  // Which TV this phone drives, remembered per phone. null is the bridge's default TV.
+  const [tvId, setTvIdState] = useState(() => {
+    let id = store.get('tv.tv');
+    // a link from one TV's Home settings (/setup?tv=bedroom, then Back to the remote) names the TV: keep it, drop it from the address
+    try {
+      const u = new URL(window.location.href); const q = u.searchParams.get('tv');
+      if (q !== null) {
+        if (/^[A-Za-z0-9_-]{1,40}$/.test(q)) { id = q; store.set('tv.tv', q); }
+        u.searchParams.delete('tv');
+        window.history.replaceState(window.history.state, '', u.pathname + u.search + u.hash);
+      }
+    } catch (e) { /* old browser */ }
+    setTvId(id); return id;
+  });
   const [tvs, setTvs] = useState([]);
+  const [defaultTv, setDefaultTv] = useState(null);
   const [tv, setTv] = useState(null);
   const [reach, setReach] = useState(null);
   const [apps, setApps] = useState(null);
@@ -151,6 +165,15 @@ export default function App() {
   const [screens, setScreens] = useState([]);
   const [tab, setTab] = useState('remote');
   const [sheet, setSheet] = useState(null);
+  // A link from the TV's phone Home settings page (/setup) opens one sheet: /#sheet=people, arrange, kids or more.
+  useEffect(() => {
+    const m = /(?:^#|&)sheet=(people|arrange|kids|more)(?:&|$)/.exec(window.location.hash || '');
+    if (!m) return;
+    // only sheet= comes off: a #design= and its n= (designSend.js) stay for their own effect, and so does history.state
+    const rest = window.location.hash.replace(/^#/, '').split('&').filter((p) => p && !/^sheet=/.test(p)).join('&');
+    try { window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + (rest ? '#' + rest : '')); } catch (e) { /* old browser */ }
+    setSheet(m[1]);
+  }, []);
   // A sheet adds a history step, so the Android back button (or gesture) closes it instead of the app.
   useEffect(() => {
     const st = window.history.state;
@@ -166,6 +189,7 @@ export default function App() {
   const [sleepError, setSleepError] = useState(null);
   const [, setNowTick] = useState(0);
   const askInput = useRef(null);
+  const typeInput = useRef(null);
   const { w, h } = useSize();
   const wide = w >= 760 && h >= 480;
   const standalone = typeof navigator !== 'undefined' && (navigator.standalone || window.matchMedia('(display-mode: standalone)').matches);
@@ -177,7 +201,12 @@ export default function App() {
 
   useEffect(() => { setTv(null); return subscribeNow(setTv, setReach); }, [tvId]);
   useEffect(() => {
-    const load = () => api.tvs().then((d) => setTvs(d.tvs || [])).catch(() => {});
+    const load = () => api.tvs().then((d) => {
+      setTvs(d.tvs || []); setDefaultTv(d.default || null);
+      // a saved TV the bridge no longer has: back to its default
+      const saved = store.get('tv.tv');
+      if (saved && (d.tvs || []).length && !d.tvs.some((t) => t.id === saved)) chooseTv(null);
+    }).catch(() => {});
     load();
     // also every 10 minutes, so a Developer Mode warning shows without reopening the app
     const iv = setInterval(load, 600000);
@@ -246,16 +275,19 @@ export default function App() {
   const serviceName = (id) => appById[id]?.name || SERVICES[id] || id;
 
   const off = Boolean(tv) && (tv.power === 'off' || !tv.tv_connected);
-  const thisTv = tvs.find((t) => t.id === (tvId || 'living-room'));
+  const thisTv = tvs.find((t) => t.id === (tvId || defaultTv));
   const offState = reach === false ? 'unreachable' : thisTv && thisTv.paired === false ? 'unpaired'
     : !tv ? null : tv.waking ? 'waking' : off ? 'off' : null;
   const chooseTv = (id) => {
-    const next = !id || id === 'living-room' ? null : id;
+    const next = !id || id === defaultTv ? null : id;
     store.set('tv.tv', next || ''); setTvId(next); setTvIdState(next); setWakeError(null);
   };
   const [wakeError, setWakeError] = useState(null);
   useEffect(() => { if (tv?.power === 'on') setWakeError(null); }, [tv?.power]);
   const onKey = (key, hold) => run(api.key(key, hold));
+  // g34: the next or the previous scene. The sheet stays open and nothing reloads; a TV whose home is
+  // not on screen changes once it is, and the phone says so
+  const onScene = (pick) => api.scene(pick).then((j) => { if (j && j.listening === false) say(t('scene_not_open')); }).catch((e) => say(tBridge(e.key, e.vars, e.message), 'err'));
   const onVolume = (a) => run(api.volume(a));
   // A fully off TV leaves the Wi-Fi; the bridge tries Wake-on-LAN for up to 25 s, then gives up.
   const onWake = async () => {
@@ -269,6 +301,16 @@ export default function App() {
     .then((d) => { setTv(d); setReach(true); loadRecs(); api.apps().then((a) => setApps(a.apps)).catch(() => {}); })
     .catch(() => say(t('still_cant_reach'), 'err'));
   const onPower = () => (tv?.power === 'on' ? run(api.power('off')) : onWake());
+  // Move what is playing on this TV to another one. A TV that is playing something itself is only
+  // taken over after a yes.
+  const onMove = async (to, force = false) => {
+    setSheet(null); say(t('moving_to', { tv: to.name }));
+    try { const r = await api.move(to.id, force); say(tBridge(r.note_key, r.note_vars, r.note)); } catch (e) {
+      if (e.key === 'err_move_tv_in_use' && !force && window.confirm(t('move_take_over', { tv: to.name }))) { onMove(to, true); return; }
+      if (e.status === 0) setReach(false);
+      say(tBridge(e.key, e.vars, e.message), 'err');
+    }
+  };
   const onPlay = async (show) => {
     if (show.playable === false) { say(t('not_on_tv', { title: show.title, service: serviceName(show.service) })); return; }
     say(t('starting', { title: show.title }));
@@ -300,6 +342,31 @@ export default function App() {
   // iOS only raises the keyboard if focus happens inside the tap itself, and a closed sheet is inert
   // (cannot take focus), so open it synchronously, then focus, all within the same tap.
   const openAsk = () => { tick(); flushSync(() => setSheet('ask')); askInput.current?.focus({ preventScroll: true }); };
+  const openType = () => { tick(); flushSync(() => setSheet('type')); typeInput.current?.focus({ preventScroll: true }); };
+  const sendText = (text) => run(api.text(text), t('sent_to_tv'));
+  // Send a design (designSend.js): the words to show (sent, sent but the home is not open, or failed)
+  const sendDesign = async (code) => {
+    try { const r = await api.sendDesign(code); tick(); return { ok: true, words: sentWords(r) }; }
+    catch { return { ok: false, words: dsw('failed') }; }
+  };
+  // couch-tv Studio's Send to my TV opens this page at #design=CODE. The code is taken out of the address
+  // first, so a reload or a saved bookmark never offers it again. It is sent with no tap only when Studio
+  // handed back the nonce this phone made for that trip (Choose a design in couch-tv Studio), once;
+  // any other link asks first: Send this design to the TV?
+  const [offer, setOffer] = useState(null);
+  const sendNow = (code) => sendDesign(code).then((r) => say(r.words, r.ok ? 'info' : 'err'));
+  useEffect(() => {
+    if (!/(^|[#&])design=/.test(window.location.hash)) return;
+    // on the couch-tv TV app a phone not paired yet pairs first (on-tv/web/shim.js), then the page
+    // reloads with the code still in the address
+    if (window.couchTv && typeof window.couchTv.token === 'function' && !window.couchTv.token()) return;
+    const { code, nonce, rest } = takeDesignFromHash(window.location.hash);
+    try { window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + rest); } catch { /* old browser */ }
+    if (!code) { say(dsw('notCode'), 'err'); return; }
+    const kept = store.get(NONCE_KEY);
+    if (nonceMatches(nonce, kept)) { try { localStorage.removeItem(NONCE_KEY); } catch { /* private mode */ } sendNow(code); }
+    else setOffer(code);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const sleepEnds = tv?.sleep?.ends;
   const sleepLeft = sleepEnds ? `${Math.max(0, Math.round((new Date(sleepEnds) - Date.now()) / 60000))}m` : null;
@@ -369,7 +436,7 @@ export default function App() {
       </div>
       <Pad onPointer={(thisTv || (tvs.length === 1 ? tvs[0] : null))?.kind === 'lg' ? (d) => api.pointer(d) : null} onKey={onKey} offState={offState} wakeError={wakeError} onWake={onWake} onRetry={onRetry}
         tvName={thisTv?.name} onLivingRoom={() => { tick(); chooseTv(null); }} />
-      <Controls tv={tv} onKey={onKey} onVolume={onVolume} />
+      <Controls tv={tv} onKey={onKey} onVolume={onVolume} onType={openType} />
       {wide && askOn && !kidIds.includes(who) && <AskButton onAsk={openAsk} quiet={Boolean(offState)} />}
     </div>
   );
@@ -397,10 +464,22 @@ export default function App() {
         </main>
       )}
       {toast && <div key={toast.id} className={`toast glass ${toast.kind}`} role="status">{toast.text}</div>}
+      {offer && (
+        <div className="design-offer glass" role="dialog" aria-label={dsw('ask')}>
+          <p>{dsw('ask')} <b>{offer}</b></p>
+          <div className="design-offer-row">
+            <button type="button" className="pill solid" onClick={() => { const c = offer; setOffer(null); sendNow(c); }}>{dsw('askSend')}</button>
+            <button type="button" className="pill glass" onClick={() => setOffer(null)}>{dsw('askLater')}</button>
+          </div>
+        </div>
+      )}
       <AskSheet ref={askInput} open={sheet === 'ask'} onClose={() => setSheet(null)} who={who} recs={recs} onAsk={onAsk} onDone={(reply) => say(reply)} />
-      <MoreSheet ref={moreSheet} open={sheet === 'more'} tvs={tvs} tvId={tvId || 'living-room'} onTv={(id) => { tick(); chooseTv(id); }}
+      <TypeSheet ref={typeInput} open={sheet === 'type'} onClose={() => setSheet(null)} onText={sendText} />
+      <MoreSheet ref={moreSheet} open={sheet === 'more'} tvs={tvs} tvId={tvId || defaultTv} onTv={(id) => { tick(); chooseTv(id); }}
+        canMove={!offState && ['playing', 'paused', 'buffering'].includes(tv?.playing?.state) && Boolean(tv?.playing?.title)} onMove={onMove}
         picture={tv?.picture} pictureInfo={pictureInfo} onPicture={onPicture} onClose={() => setSheet(null)} sleepEnds={sleepEnds} sleepError={sleepError} onSleep={onSleep}
-        onKey={onKey} onText={(text) => run(api.text(text), t('sent_to_tv'))} onArrange={() => setSheet('arrange')} onPeople={() => setSheet('people')} onKids={() => setSheet('kids')} />
+        onKey={onKey} onText={sendText} onArrange={() => setSheet('arrange')} onPeople={() => setSheet('people')} onKids={() => setSheet('kids')} onDesign={sendDesign} canSendDesign={canSend((thisTv || (tvs.length === 1 ? tvs[0] : null))?.kind)}
+        kind={(thisTv || (tvs.length === 1 ? tvs[0] : null))?.kind} onScene={onScene} />
       <ArrangeSheet open={sheet === 'arrange'} onClose={() => setSheet(null)} tvName={thisTv?.name} hidden={hidden} />
       <KidsSheet open={sheet === 'kids'} onClose={() => setSheet(null)} onChanged={loadConfig} />
       <PinSheet ask={pinAsk} onClose={() => setPinAsk(null)} />

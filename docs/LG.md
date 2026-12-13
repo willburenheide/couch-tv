@@ -21,6 +21,14 @@ It needs a computer at home that stays on (option B). Without one you can still 
 and open it from LG's app row, and the app asks once a week whether to extend Developer Mode, but
 nothing opens couch-tv for you when the TV comes on.
 
+## With a computer that stays on: Couch TV Setup
+
+First put Couch TV on the TV (the install steps below). Then, with a computer that stays on, open Couch TV Setup, pick
+your TV and press **Set up the helper**, instead of the bridge steps. The helper opens Couch TV every time the TV is
+switched on. The bridge steps below are the by-hand way, with its terminal.
+
+When you switch the TV on: a computer at home that stays on opens it every time.
+
 ## Test status: thirteen real LGs so far
 
 **First real LG, 2 November 2026** ([issue #8](https://github.com/Seagey/couch-tv/issues/8)): an
@@ -49,7 +57,7 @@ installed first time, the remote was accepted, and power and the app on screen r
 **Fourth real LG, 9 November 2026** ([issue #46](https://github.com/Seagey/couch-tv/issues/46)): an
 LG on webOS 4.10.2 (2018/2019 firmware), with the bridge on a Windows 11 laptop. The clock, weather,
 scenes, the profile switch, the dock and the phone remote (off and on too) worked, with the
-reporter's own layout fallbacks for the older browser, which are not in couch-tv yet (see Limits).
+reporter's own layout fallbacks for the older browser (couch-tv now has its own, see Limits).
 
 **Fifth real LG, 9 November 2026** ([issue #56](https://github.com/Seagey/couch-tv/issues/56),
 reported by ChrisFWCB): an LG OLED77GXPUA (2020, US) on webOS 5.6.2, firmware 04.64.00, wired
@@ -101,9 +109,9 @@ with `ares-launch`. What differs on webOS 10.3.2:
 - **Developer Mode's own app takes about 5 seconds to appear after Extend.** The old fixed 2 second
   wait put couch-tv back too early, so Developer Mode then covered it. The bridge now waits up to 20
   seconds for it to appear before putting couch-tv back.
-- **LG's clock screensaver** shows over couch-tv after about 3 minutes idle. Not fixed yet.
+- **LG's clock screensaver** shows over couch-tv after about 3 minutes idle. A known gap.
 - **A cable box with SimpLink (CEC) Auto Power Sync on** switches the TV to its own input about 2
-  seconds after power on, while couch-tv is still loading (about 8 seconds). Not fixed yet.
+  seconds after power on, while couch-tv is still loading (about 8 seconds). A known gap.
 - **Disney+ and Prime Video** have no history the bridge can see or import on LG.
 
 Setup snags, nothing to do with webOS 10:
@@ -160,7 +168,7 @@ tiles for a PS5 and a Switch 2, opening Netflix and YouTube, the input, screen o
 buttons, couch-tv opening by itself when the TV comes on and the phone remote on an iPhone all worked.
 The snags were mostly Windows and are now in the steps and in "The bridge on Windows" below: the Accept
 press that came after the bridge had stopped waiting, a missing time zone database, a Wi-Fi marked Public,
-the phone remote not built, and LG's device list hidden from the background bridge. Not checked yet on
+the phone remote not built, and LG's device list hidden from the background bridge. To check on
 this TV: the daily Extend after the device list fix, and turning the TV on from the phone.
 
 **Eleventh real LG, 12 November 2026** ([PR #165](https://github.com/Seagey/couch-tv/pull/165), by
@@ -182,7 +190,7 @@ license; 1.5 GB RAM). App only path, no bridge: built with `--apps`, `home.light
 `home.hi_res: false` (the package dropped from 22 MB to 5.6 MB). It installed and opened first time, the
 home drew in full, and app tiles opened from the TV remote. `check-tv.py` saw it as an LG. As on webOS
 5.6.2 and 6.5.3, `listLaunchPoints` from inside the app returned nothing, so build with `--apps`. The
-bridge has not been tried on webOS TV Lite yet.
+bridge is for you to check on webOS TV Lite.
 
 **Twelfth real LG, 14 November 2026** ([issue #219](https://github.com/Seagey/couch-tv/issues/219),
 reported by Anshul7171): an LG NANO80TNA on webOS 5.6.2, Developer Mode (not rooted), **app only, no
@@ -198,7 +206,7 @@ reported by adri07): an LG 28TQ515S-PZ (2022 MyView smart monitor, 28", HD panel
 (firmware 04.60.92), wired Ethernet, with the **bridge in Docker on a Synology NAS** through Container
 Manager (`examples/docker/compose.yaml`, `network_mode: host`) and `home.hi_res: false`,
 `home.lighter: true`. Everything worked, including the power on hook and the daily Developer Mode Extend
-from inside the container. Not checked yet on it: the phone remote driven by hand, turning it on from
+from inside the container. To check on it: the phone remote driven by hand, turning it on from
 the phone (Wake-on-LAN) and Quick Access as a way back from live TV. Notes for Windows and Synology
 are in [DOCKER.md](DOCKER.md#synology-note).
 
@@ -227,7 +235,7 @@ What was checked, in November 2026:
   starts, lists the TV's apps with their logos, moves with the arrows, opens the focused app with
   OK and takes LG's Back key.
 
-Not checked on a real LG yet: the prompt's exact wording, which app ids your TV uses, how long
+To check on a real LG: the prompt's exact wording, which app ids your TV uses, how long
 the Developer Mode session really lasts, whether the Extend over the network remote (without the
 ares tools) does anything, and Wake-on-LAN.
 
@@ -237,7 +245,8 @@ ares tools) does anything, and Wake-on-LAN.
 |---|---|
 | couch-tv home as an app, apps in your order, the remote's arrows, OK and Back | Yes (seen on real LGs, see Test status above) |
 | Opens by itself when the TV is switched on | Yes, with the bridge running |
-| LG's own Home button | Still opens LG's menu. Press Back or open couch-tv from the app row. On a rooted LG it can open couch-tv (see "On a rooted LG") |
+| LG's own Home button | Still opens LG's menu, unless you install the opt-in Home button Helper (see "The Home button Helper"), which makes the Magic Remote's Home open couch-tv without root. On a rooted LG it can also open couch-tv (see "On a rooted LG") |
+| LG's store | The App Store tile in More apps opens it |
 | Phone remote: keys, volume, mute, open an app | Yes (the TV asks to accept the remote once) |
 | More than one TV on one phone remote | Yes: one bridge runs Google TVs, Samsungs and LGs together (several entries in `config.json`) |
 | "Put on Bluey" (find and play) | Netflix opens the title, YouTube opens the video. Other apps open on their home page and the reply says to pick the show there. Nothing presses Play for you yet |
@@ -246,6 +255,7 @@ ares tools) does anything, and Wake-on-LAN.
 | Turning the TV on from the phone | From Quick Start+ standby, yes. From fully off, only if the TV allows Wake-on-LAN (see "Turning it on") |
 | What is playing, a progress bar, screenshots, the Claude ask's "look at the screen" | No. LG gives none of these to the network remote |
 | Keep watching | From couch-tv's own history only (what you started through couch-tv) |
+| Link to your Couch TV account (Send to my TV with no code, your people and town) | Yes, from the TV: Home settings, couch-tv Studio, Link this TV to your account. The same as on a Samsung ([SAMSUNG.md](SAMSUNG.md#link-this-tv-to-your-account)). Built for LG from the same page; checked on a real Samsung, not yet on a real LG |
 | Picture mode switch, ADB tools, re-disabling the stock home | No (Android only) |
 
 ## Before you start
@@ -286,7 +296,7 @@ Use the same name as the TV's `id` in `config.json` (here `lounge`), or set `are
 Check it with `ares-launch --device lounge com.palmdts.devmode`: the Developer Mode app opens on
 the TV.
 
-**An AI agent cannot type the passphrase** into `--getkey`'s prompt. Piping it in fetches the key but
+**An AI agent leaves the passphrase to the person: it types nothing** into `--getkey`'s prompt. Piping it in fetches the key but
 the passphrase is not stored, and ssh then fails ("All configured authentication methods failed",
 [#45](https://github.com/Seagey/couch-tv/issues/45)). Give it all at once instead:
 
@@ -360,7 +370,11 @@ remote (step 6). `--apps tv` uses it.
 
 **Icons for apps with no bundled logo.** Some TVs give icon addresses like
 `https://<tv>:3001/resources/<hash>/Plex_80x80.png`. That is the TV's self-signed secure port, so the
-page cannot load them and the tile shows a letter instead. A workaround that worked on an LG OLED77GX
+page cannot load them and the tile shows a letter instead. With the bridge, the page asks the bridge
+for them instead (`/api/webos/icon/<app id>`): the bridge fetches the address the TV listed for that
+app, only on the TV's own address and under `/resources/`, with certificate checks off. The TV sends
+these icons with no `Content-Type` (an OLED B5 on webOS 11.2), so the bridge goes by the file's first
+bytes. With no bridge, a workaround that worked on an LG OLED77GX
 (ChrisFWCB, #56): from the computer, with certificate checks off, ask the TV for its launch points
 over `listLaunchPoints`, fetch each one's `largeIcon`, and save it as
 `remote/src/app-logos/<package>.png` before running `lg/build.py`. `lg/build.py --apps` now does
@@ -436,6 +450,40 @@ press, so turning the TV on from the phone also lands on couch-tv. `"open_on_pow
 Netflix titles open with the title in the launch (`contentId`), YouTube videos with the video's
 address (`contentTarget`), as LG's own integrations do. Other apps just open.
 
+## The Home button Helper (opt-in)
+
+`lg/helper/` is a second Developer Mode app, `app.couchtv.helper`, that makes the Magic Remote's
+Home button open couch-tv. It needs no root. The trick comes from
+[Clean Your TV](https://github.com/Razdva122/clean-your-tv-lg-webos) (MIT, `lg/helper/LICENSE.cytv`):
+a small program takes the Magic Remote's input device (`LGE M-RCU - Builtin [0]`) for itself and
+writes every button on to its sibling device, except Home, which opens couch-tv instead. A Developer
+Mode app may do this because the input devices belong to the `compositor` group it runs in.
+
+Tried on one TV so far: an OLED77B5PUA (2025) on webOS 11.2.0, firmware 43.22.72, with the bridge in
+Docker. Clean Your TV reports the same trick on many LGs from webOS 4 to 26.
+
+Build and install it (needs [Zig](https://ziglang.org) 0.14 and LG's ares tools), then set
+`"home_helper": true` on the TV in `config.json` so the bridge starts it each time the TV comes on:
+
+```sh
+ZIG=/path/to/zig lg/helper/build.sh
+ares-install --device lounge build/lg/app.couchtv.helper_0.1.0_arm.ipk
+ares-launch --device lounge app.couchtv.helper     # or switch the TV off and on
+```
+
+- **Press Home three times within 2 seconds** to switch it off: it hands the remote back to webOS and
+  only watches for the next triple Home, which switches it on again. The TV shows which mode it is in.
+- **Hold Back for about a second** to reach LG's home once while it is on.
+- If the program that runs the relay stops, the relay gives the remote back within 2 seconds.
+- The plain IR remote ("LGE RCU") is not watched: its Home still opens LG's home.
+- If the TV's remote devices have other names, or the TV refuses access, the Helper stops before it
+  takes the remote, and Home opens LG's home as before.
+- **The risk:** while it is on, it holds the only remote. A bug can leave the arrows dead; Clean Your
+  TV has one report of that on a 2025 C5 after standby, for 2 to 3 minutes. The ways out are a triple
+  Home, the phone remote (it reaches the TV another way), and unplugging the TV.
+- Its log is `helper.log` in the app's folder on the TV.
+- Undo: `ares-install --device lounge --remove app.couchtv.helper` and take `home_helper` out.
+
 ## Keeping Developer Mode alive
 
 A Developer Mode session runs out (reports differ: about 50 hours in a
@@ -470,7 +518,7 @@ never does it over another app.
   Nothing happens when `"extend_devmode": false` is set. The date of the last extend is kept on the
   TV (`localStorage`, `tvhome.devmode.last`), so it survives the app restarting.
 - Without `ares-launch` on the bridge computer, the bridge opens Developer Mode with the same
-  setting over the network remote instead. That way is **untested** and may only open the app.
+  setting over the network remote instead. That way is **to check on your TV** and may only open the app.
   Install the ares tools.
 - The bridge looks for `ares-launch` on its PATH. A bridge started by launchd may not see npm's
   folder: then set `"ares_launch": "/full/path/to/ares-launch"` on the TV in `config.json` (or the
@@ -503,9 +551,50 @@ Wi-Fi" on 2017 and later models, "IP control settings, Wake on LAN" on 2025 mode
 the TV's network or general settings). A cable is more reliable than Wi-Fi. If it does not wake,
 the phone says so and you use the TV's remote.
 
+## If LG says no
+
+Three things people hit on an LG, in plain words.
+
+**"Developer Mode won't start" or "it says it is not Android."** An LG is not Android. The Android
+steps you may have seen for couch-tv (Settings, About, press Build seven times, USB debugging,
+Wireless debugging) are for Google TV and Android TV, and an LG has none of them. On an LG,
+Developer Mode is **an app from LG**: open the LG Content Store (or Apps), search for **Developer
+Mode**, install it, open it and sign in with a free LG developer account made on
+[LG's developer site](https://webostv.developer.lge.com/). Then switch **Dev Mode Status** on (the
+TV restarts) and, for the install, **Key Server** on. Step 1 above has the details.
+
+**The TV refuses the `.ipk`.** An LG only takes couch-tv through Developer Mode, from a computer on
+the same network. Check these, in this order:
+
+1. **Opening the file on the TV does nothing.** An `.ipk` copied to a USB stick, or opened in the
+   TV's browser, is always refused: LG installs apps only from its store or through Developer Mode.
+   Install it from the computer (step 4, `ares-install`, or webOS Dev Manager).
+2. **Developer Mode is off or ran out.** Open the Developer Mode app on the TV. Dev Mode Status must
+   be on and the time left must be more than zero. If it ran out, switch it on again (the TV
+   restarts), then install again.
+3. **Key Server is off, or the passphrase is old.** Switch Key Server on in the Developer Mode app,
+   then run step 2 again with the passphrase it shows now. The passphrase changes when Developer
+   Mode is switched on again.
+4. **The TV has a new address.** If the router gave the TV a new address, `ares-install` talks to
+   nobody. Run step 2 again with the address in the Developer Mode app, and give the TV a fixed
+   address in the router.
+5. **An AI helper got it wrong.** If an AI agent set it up, ask it to run
+   `ares-install --device <name> <file>.ipk` and read you the whole error, and to follow this page
+   (docs/LG.md) rather than the Android steps. Still refused: open an issue on GitHub with the TV
+   model, the webOS version (Settings, General, About this TV) and that error.
+
+**Opening couch-tv when the TV switches on.** webOS has no setting that lets a Developer Mode app
+start itself when the TV comes on, and its Home button always opens LG's own menu. So what opens
+couch-tv at power on is the **bridge on a computer at home that stays on**: it sees the TV come on and
+opens couch-tv within a few seconds (see "How the hook works"). The same computer presses Developer
+Mode's Extend once a day, so couch-tv stays installed. With no computer, couch-tv still works as an
+app: open it from the app row, or pin it to a number key with Quick Access (see "Limits to know").
+If you want everything with no computer, a Google TV box (such as the Google TV Streamer) plugged
+into the LG runs the full couch-tv home.
+
 ## Limits to know
 
-- LG's Home button and the app row are LG's. couch-tv cannot hide LG's ads or menu. Leaving couch-tv
+- LG's Home button and the app row are LG's. LG's ads and menu stay LG's. Leaving couch-tv
   with the Home button is expected. For an app-only setup (no bridge), LG's Quick Access can pin it:
   hold a number key on the remote while couch-tv is in front, and that key opens it from then on
   (ChrisFWCB, #56). On a rooted LG the Home button itself can open couch-tv (see "On a rooted LG").
@@ -522,9 +611,11 @@ the phone says so and you use the TV's remote.
   firmware does not allow it (webOS 5.6.2 and 6.5.3 both refuse it), so there the app row stays empty
   until the bridge is on **and** the TV has accepted the remote (step 6). With no bridge, build with
   `--apps` (step 3) to bake the list in.
-- **webOS 4** (2018 and 2019 models) has no CSS grid or flex `gap`, so the app row and cards stack
-  badly; couch-tv does not have fallbacks for that yet ([#46](https://github.com/Seagey/couch-tv/issues/46)).
-  Its power on: webOS 4 has no `system/turnOn`, so the bridge tries `turnOnScreen` and then
+- **webOS 4** (2018 and 2019 models, Chrome 53) has no CSS grid or flex `gap`. The home lays the app
+  row, the cards and Home settings out with flexbox and margins there instead (`html.old-engine` and
+  `html.no-flex-gap` in app.css, [#46](https://github.com/Seagey/couch-tv/issues/46)), and lg/build.py
+  rounds in-between font weights (620) to a hundred for it. A couch-tv Studio design's own layout has no
+  such fallbacks yet. Its power on: webOS 4 has no `system/turnOn`, so the bridge tries `turnOnScreen` and then
   Wake-on-LAN (with "Mobile TV On, Turn on via Wi-Fi" switched on).
 - **A new input tile can be hidden by a saved app order.** If you have already arranged your apps
   (`data.order`), a tile added later through `home.inputs` lands below the More apps line. Move it

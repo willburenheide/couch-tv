@@ -40,7 +40,7 @@ object FireHome {
     private const val WATCH = "shell:logcat -T1 -v brief ActivityTaskManager:I '*:S'"
     private val lock = Any()
     @Volatile private var running = false
-    @Volatile private var lastJump = 0L
+    @Volatile private var lastJump = -JUMP_GAP_MS   // SystemClock.elapsedRealtime of the last jump
 
     val isFireTv: Boolean get() = Tv.hasPackage(AMAZON_HOME)
 
@@ -126,6 +126,9 @@ object FireHome {
     private val notScreens = setOf("android", "com.android.systemui", "com.google.android.inputmethod.latin")
     @Volatile private var lastPkg: String? = null
     @Volatile private var amazonHomeInFront = false
+    @Volatile private var otherHomeInFront = false   // a Google TV or maker home (homeClasses), for the check after a jump (#332)
+    @Volatile private var followUps = 0
+    private const val MAX_FOLLOW_UPS = 3   // a TV that keeps refusing the jump is not fought every 1.2 s for ever
     private val later = android.os.Handler(android.os.Looper.getMainLooper())
     fun seen(pkg: String?, cls: String?) {
         if (pkg == null || pkg in notScreens) return
@@ -133,7 +136,10 @@ object FireHome {
             recentsAt = android.os.SystemClock.elapsedRealtime()
         }
         lastPkg = pkg
+        runCatching { WakeReturn.seen(App.instance, pkg) }
         amazonHomeInFront = isAmazonHome(pkg, cls)
+        otherHomeInFront = !amazonHomeInFront && pkg != BuildConfig.APPLICATION_ID && cls != null && cls in homeClasses
+        followUps = 0   // a new screen: the checks after the next jump start again
     }
 
     /** Screen on or boot. The 2 s wait lets the TV bring its input back first (1.1 s after screen-on on the MiTV-AXFR0). */
@@ -147,15 +153,64 @@ object FireHome {
         }, 2_000)
     }
 
+    /**
+     * The watch has just connected (WatchService.start).
+     *
+     * Fire TV at power on: Fire OS starts Amazon's home a few milliseconds after this app's process comes
+     * up for the watch (31 ms on a Fire TV Stick 4K Max, Fire OS 7.7.1.3; 54 ms on the sticks in issue
+     * #44), so Amazon's window event can arrive before the watch is connected and is never seen (a race:
+     * on that stick one power on of two). A Home press then changes nothing either: Amazon's home is
+     * already in front, so no window comes forward, and the home stayed on Amazon's until couch-tv was
+     * opened by hand. A stick powered from the TV's USB port restarts every time the TV is switched on,
+     * so it can happen at any power on. The watch reads no windows, so it goes by the clock, as the TV
+     * home app does since issue #44
+     * (FireWatch.onServiceConnected): connected in the first minutes after a restart on a Fire TV with
+     * "Use as home screen" on, nothing but Amazon's home can be in front, so the home goes on top once.
+     * Any later Amazon home is seen as usual.
+     *
+     * Then the usage-events look for other TVs (Hisense), as before.
+     */
+    fun onWatchConnected() {
+        if (wanted && FireHomeWindow.justRestarted(android.os.SystemClock.elapsedRealtime())) {
+            Log.i(TAG, "watch connected just after a restart: putting the home in front")
+            jump()
+        }
+        checkFrontAtConnect()
+    }
+
     fun onOtherHome(pkg: String?, cls: String?) {
         if (pkg == null || cls == null || pkg == BuildConfig.APPLICATION_ID) return
         if (App.homeEnabled(App.instance) && cls in homeClasses) jump(force = true)
     }
 
+    /**
+     * Hisense Google TV (Android 11): after a cold start the Google home is already in
+     * front before the watch binds, so no window event ever reaches [onOtherHome] and it stays up.
+     * When the watch connects, look at the last screen that came forward (usage events) and act on it
+     * as if its window event had just arrived. An HDMI input or live TV is not a home and is left alone.
+     */
+    fun checkFrontAtConnect() {
+        later.postDelayed({
+            runCatching {
+                val usm = App.instance.getSystemService(UsageStatsManager::class.java)
+                val now = System.currentTimeMillis()
+                val events = usm.queryEvents(now - 10 * 60_000, now)
+                val e = UsageEvents.Event()
+                var pkg: String? = null; var cls: String? = null
+                while (events.getNextEvent(e)) {
+                    if (e.eventType != UsageEvents.Event.MOVE_TO_FOREGROUND || e.packageName in notScreens) continue
+                    pkg = e.packageName; cls = e.className
+                }
+                Log.i(TAG, "watch connected, in front: $pkg/$cls")
+                if (pkg != null && cls != null && cls in homeClasses) seen(pkg, cls).also { onOtherHome(pkg, cls) }
+            }.onFailure { Log.w(TAG, "front check at connect", it) }
+        }, 2_000)
+    }
+
     /** Cheap to call often: starts the watcher once, only while it is wanted. */
     fun poke() {
         if (!wanted) return
-        selfEnableWatch()
+        if (!SelfRepair.declined(App.instance)) selfEnableWatch()   // never against the person turning it off in Accessibility
         if (WatchService.connected) return   // event-driven: nothing to poll
         if (!(usageAllowed || Adb.everAllowed || Adb.paired)) return
         synchronized(lock) {
@@ -170,18 +225,25 @@ object FireHome {
      * computer), switch the accessibility watcher on, and back on when an update or a settings
      * reset switches it off.
      */
+    fun selfEnableWatchNow() = selfEnableWatch()
     private fun selfEnableWatch() {
         val c = App.instance
+        // Play: only the person switches the watch on, in Android's settings, after the disclosure (PlayRules)
+        if (!PlayRules.switchesWatchOnItself(BuildConfig.FLAVOR)) return
         if (c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         runCatching {
             val cr = c.contentResolver
             val me = "${c.packageName}/${WatchService::class.java.name}"
-            val cur = android.provider.Settings.Secure.getString(cr, "enabled_accessibility_services") ?: ""
-            if (me !in cur.split(':')) {
-                android.provider.Settings.Secure.putString(cr, "enabled_accessibility_services", if (cur.isEmpty()) me else "$cur:$me")
-                Log.i(TAG, "switched the home watch service on")
+            // Only couch-tv-ontv-watch.apk declares the service; the plain APK must not name it.
+            val declared = runCatching {
+                c.packageManager.getServiceInfo(android.content.ComponentName(c, WatchService::class.java), 0); true
+            }.getOrDefault(false)
+            val cur = android.provider.Settings.Secure.getString(cr, "enabled_accessibility_services")
+            FireHomeWindow.watchServices(cur, me, declared)?.let {
+                android.provider.Settings.Secure.putString(cr, "enabled_accessibility_services", it)
+                Log.i(TAG, if (declared) "switched the home watch service on" else "took out the home watch this APK does not have")
             }
-            android.provider.Settings.Secure.putInt(cr, "accessibility_enabled", 1)
+            if (declared) android.provider.Settings.Secure.putInt(cr, "accessibility_enabled", 1)
         }.onFailure { Log.w(TAG, "could not switch the watch service on: ${it.message}") }
     }
 
@@ -206,18 +268,24 @@ object FireHome {
         val usm = App.instance.getSystemService(UsageStatsManager::class.java)
         val power = App.instance.getSystemService(PowerManager::class.java)
         var since = System.currentTimeMillis()
+        var lastStamp = since   // newest event already handled
         while (wanted && usageAllowed && !WatchService.connected) {
             Thread.sleep(if (power.isInteractive) 500 else 3_000)
             val now = System.currentTimeMillis()
-            // A second of overlap, so an event on the boundary is never missed; the order check
-            // below keeps a twice-seen event from causing a second jump.
-            val events = runCatching { usm.queryEvents(since - 1_000, now) }.getOrNull() ?: continue
+            // Look back well past the last poll: on Fire OS 6 (Android 7.1) Amazon's home took 3 to 9 s to
+            // come up after Netflix or Prime Video, and its MOVE_TO_FOREGROUND arrived in the usage log that
+            // late, stamped with the earlier time, so a 1 s overlap missed it and Home stayed on Amazon's.
+            // Events at or before lastStamp were handled already, so none causes a second jump.
+            val events = runCatching { usm.queryEvents(since - USAGE_LOOKBACK_MS, now) }.getOrNull() ?: continue
             since = now
             val e = UsageEvents.Event()
             var amazonInFront = false
             while (events.getNextEvent(e)) {
                 if (e.eventType != UsageEvents.Event.MOVE_TO_FOREGROUND) continue
+                if (e.timeStamp <= lastStamp) continue
+                lastStamp = e.timeStamp
                 Log.i(TAG, "front: ${e.packageName}")
+                seen(e.packageName, e.className)   // keeps amazonHomeInFront true to the screen without the accessibility watch
                 when {
                     isAmazonHome(e.packageName, e.className) -> amazonInFront = true
                     e.packageName == BuildConfig.APPLICATION_ID || e.packageName == AMAZON_HOME -> amazonInFront = false
@@ -253,7 +321,10 @@ object FireHome {
 
     private fun jump(force: Boolean = false) {
         if (!force && !wanted) return
-        val now = System.currentTimeMillis()
+        // Not the wall clock: Fire OS starts with a stale clock (20 to 90 minutes behind on a Stick 4K Max,
+        // 12 days in issue #44) and corrects it a few seconds after the jump at power on. A correction
+        // backwards would hold every later jump for as long as the clock went back.
+        val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastJump < JUMP_GAP_MS) {
             // One jump per press, not one per event. A second press inside the gap brings Amazon's home
             // back with no later window event to react to, so look again once the gap is over.
@@ -263,11 +334,26 @@ object FireHome {
         }
         lastJump = now
         bringForward()
+        // #332, a TCL Google TV: LauncherX restarted itself 15 ms after the jump and won. Home presses
+        // after that bring no new window event (LauncherX is already in front), so Home stayed on
+        // Google TV. Look once more after the gap, whatever the watch saw in between.
+        recheck.removeCallbacks(again)
+        recheck.postDelayed(again, JUMP_GAP_MS)
     }
     private const val JUMP_GAP_MS = 1200L
     private const val FRONT_CHECK_MS = 800L   // Android 10: how long to wait before checking the move worked
+    private const val APP_SWITCH_MS = 5_500L  // Android 9 and older: just past the 5 s app-switch delay
+    private const val USAGE_LOOKBACK_MS = 20_000L   // how far back each usage poll looks for late events
     private val recheck = android.os.Handler(android.os.Looper.getMainLooper())
-    private val again = Runnable { if (amazonHomeInFront) { Log.i(TAG, "Amazon's home still in front after the gap"); jump() } }
+    private val again = Runnable {
+        if (followUps < MAX_FOLLOW_UPS &&
+            FireHomeWindow.homeStillInFront(amazonHomeInFront, otherHomeInFront, HomeActivity.isInFront())) {
+            followUps++
+            Log.i(TAG, "another home still in front after the gap")
+            // Force past another home only while the person has couch-tv's home on, as onOtherHome does.
+            jump(force = otherHomeInFront && App.homeEnabled(App.instance))
+        }
+    }
 
     /**
      * Fire TV on Android 9 and older: Android holds an app's activity starts for 5 s after a Home press
@@ -298,6 +384,15 @@ object FireHome {
                     App.openHome()
                 }
             }, FRONT_CHECK_MS)
+            // Fire OS 6 (Android 7.1): the move is dropped silently inside the app-switch delay after a
+            // Home press, and the usage watch sees no later event to react to, so Amazon's home stayed.
+            // Look once the delay is over and start the home if Amazon's is still the one in front.
+            if (sdk < 29) recheck.postDelayed({
+                if (amazonHomeInFront && !HomeActivity.isInFront()) {
+                    Log.i(TAG, "the move to front was dropped (app-switch delay): starting the home")
+                    App.openHome()
+                }
+            }, APP_SWITCH_MS)
         } else {
             Log.i(TAG, "Amazon's home came forward: starting the home")
             App.openHome()

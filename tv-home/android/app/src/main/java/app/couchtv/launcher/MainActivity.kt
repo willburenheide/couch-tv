@@ -1,7 +1,9 @@
 package app.couchtv.launcher
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
@@ -23,6 +25,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -45,10 +48,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import app.couchtv.ha.HaPhone
+import app.couchtv.ha.HomeAssistant
 
 /**
  * The TV home screen. Shows the page the bridge serves at /tv/ full screen. If the bridge cannot be
@@ -60,6 +66,7 @@ class MainActivity : Activity() {
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    private val inboxBusy = java.util.concurrent.atomic.AtomicBoolean(false)   // one look at the account's TV inbox at a time
     private val banners = ConcurrentHashMap<String, ByteArray>()
     private val icons = ConcurrentHashMap<String, ByteArray>()
 
@@ -67,22 +74,60 @@ class MainActivity : Activity() {
     private var web: WebView? = null
     private var fallback: View? = null
     private var pageReady = false
+        set(value) {
+            field = value
+            if (!value) wakeFrame = null
+        }
     private var loadFailed = false
     private var probing = false
     private var offline = false   // showing the saved copy because the computer is off
     private var resumed = false
+    private class WakeFrame(val token: Any, val web: WebView) {
+        var drawn = false
+    }
+    private var wakeFrame: WakeFrame? = null
+    private var wakeFrameRequest = 0L
     private var waitingForNet = false   // just switched on, no Wi-Fi yet: the first load waits for it
     private val retry = Runnable { if (!pageReady || offline) connect() }
 
     private val prefs by lazy { getSharedPreferences("home", MODE_PRIVATE) }
+    private val bingDailyPhoto by lazy { BingDailyPhoto(File(filesDir, "bing-daily-photo"), io) }
+    private val spotifyPlayer by lazy { SpotifyPlayer(applicationContext) }
+    private var spotifyPush: ((org.json.JSONObject) -> Unit)? = null   // this activity's SpotifyMediaListener callback
+    private var savedMusicVolume: Int? = null
+    private val fotMobScores by lazy { FotMobScores(io) }
+
+    /**
+     * `home.render_height` (config.json): draw the home this many pixels high in its own hardware layer and
+     * scale that layer up to the screen. A weak GPU (a MediaTek projector's Mali-G52) cannot composite a
+     * 1080p WebView at 60 fps but does at 720p. (FLAG_SCALED does nothing useful on Android 11: it only makes
+     * a smaller window.) The density is lowered by the same factor, so the page still lays out on the same
+     * dp canvas and only the pixels behind it are fewer. 0 or missing: the screen's own size.
+     */
+    private fun renderHeight(base: Context): Int = runCatching {
+        val cfg = base.getSharedPreferences("home", MODE_PRIVATE).getString("config", null) ?: return 0
+        JSONObject(cfg).optJSONObject("home")?.optInt("render_height", 0) ?: 0
+    }.getOrDefault(0)
+
+    override fun attachBaseContext(base: Context) {
+        val h = renderHeight(base)
+        val screen = base.resources.displayMetrics.heightPixels
+        if (h in 360 until screen) {
+            val c = Configuration(base.resources.configuration)
+            c.densityDpi = Math.round(c.densityDpi * h.toFloat() / screen)
+            super.attachBaseContext(base.createConfigurationContext(c))
+        } else super.attachBaseContext(base)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         shown = java.lang.ref.WeakReference(this)
+        runCatching { WakeReturn.noteStart(this, intent) }   // a start the person made (Home, a launcher, am start) is told apart from our own reopen
         CrashGuard.install(this)
         restoreTimeout()   // a press left the screen timeout short: put it back
         // apply.sh starting the home on purpose (new settings) is always a fresh try.
-        if (intent?.hasExtra("bridge") == true || intent?.hasExtra("config_b64") == true) CrashGuard.reset(this)
+        val start = startOf(intent, savedInstanceState != null)
+        if (start != null && start.second == StartRules.Do.TAKE && StartRules.hasSettings(start.first)) CrashGuard.reset(this)
         // Crashed twice in the last few minutes: stand aside for the TV's own home rather than
         // crash again, so the TV is never stuck going round (CrashGuard.kt). It tries again later.
         if (CrashGuard.standingAside(this) && CrashGuard.openStockHome(this)) {
@@ -96,14 +141,42 @@ class MainActivity : Activity() {
         runCatching { WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG) }
         CrashGuard.install(this)   // the WebView puts its own crash handler in front: ours goes first again
         root = FrameLayout(this).apply { setBackgroundColor(GROUND) }
-        setContentView(root)
+        val screenSize = android.graphics.Point().also { runCatching { @Suppress("DEPRECATION") windowManager.defaultDisplay.getRealSize(it) } }
+        val renderH = renderHeight(this)
+        if (renderH in 360 until screenSize.y) {
+            // The whole home is laid out and drawn at renderH pixels high in its own hardware layer, and that
+            // layer is scaled up to the screen: the page rasterises at the lower size, the GPU only blits it.
+            val k = screenSize.y.toFloat() / renderH
+            setContentView(root, android.view.ViewGroup.LayoutParams(Math.round(screenSize.x / k), renderH))
+            root.pivotX = 0f; root.pivotY = 0f; root.scaleX = k; root.scaleY = k
+            root.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        } else setContentView(root)
         hideSystemBars()
-        intent?.let { readExtras(it) }
+        // smart home (app.couchtv.ha): a new or removed doorbell restarts its watch; a phone that signed
+        // in or saved (HaPhone.kt) makes the page read what is set up again, at once
+        HomeAssistant.changed = { c -> Doorbell.start(c) }
+        HaPhone.onChange = { main.post { js("window.smartHome && smartHome.reload && smartHome.reload(); window.smartHome && smartHome.phoneChanged && smartHome.phoneChanged()") } }
+        if (start?.second == StartRules.Do.TAKE) take(start.first, starting = true)
+        else if (start?.second == StartRules.Do.ASK) main.post { ask(start.first) }
+        startPhonePage()   // option A only: the phone's Home settings page, from this TV (PhoneServer.kt)
         io.execute { warmApps() }
+        // An app installed, removed or renamed (or the TV's language changed): the list is read again,
+        // in the background, instead of on every return to the home.
+        listenForChanges(android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED); addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        })
+        listenForChanges(android.content.IntentFilter(Intent.ACTION_LOCALE_CHANGED))
+        runCatching { contentResolver.registerContentObserver(WATCH_NEXT, true, watchNextChanged) }
         askWatchNextPermission()
         Doorbell.start(this)   // smart home (optional): nothing happens unless a doorbell is set up
         FireWatch.ensure(this)   // Fire TV only, and only once a computer has switched it on
         main.postDelayed({ FireWatch.rebindIfUnbound(applicationContext) }, 10_000L)   // listed but not bound after a force-stop
+        // the listener is static and lives longer than this activity: hold it weakly, and clear it in onDestroy
+        val self = java.lang.ref.WeakReference(this)
+        spotifyPush = { json -> self.get()?.js("window.tv && tv.spotifyUpdate && tv.spotifyUpdate($json)") }
+        SpotifyMediaListener.onStateChangedListener = spotifyPush
         // At power-on the page is often asked for before Wi-Fi is up: try again the moment it is.
         val netBack = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
@@ -142,11 +215,9 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.hasExtra("bridge") || intent.hasExtra("config_b64")) {
-            readExtras(intent)
-            pageReady = false
-            offline = false
-            connect()
+        runCatching { WakeReturn.noteStart(this, intent) }
+        startOf(intent, null)?.let { (i, act) ->
+            if (act == StartRules.Do.TAKE) take(i, starting = false) else if (act == StartRules.Do.ASK) ask(i)
             return
         }
         // tv-home/tools/app-icons.sh after it copies your own app icons: the page afresh, so they
@@ -168,6 +239,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        WakeReturn.oursResumed(this)
+        WakeMask.homeChanged()
+        // the page's timers and script were paused while another app or the screensaver was in front
+        web?.resumeTimers(); web?.onResume()
         restoreTimeout(resume = true)   // back in front: the normal screen timeout goes back (not for the first moments of a press, see ambientAt)
         hideSystemBars()
         // Back within a moment of opening a channel card: the app crashed on the way in (see
@@ -176,23 +251,47 @@ class MainActivity : Activity() {
             channelOpened = null
             if (android.os.SystemClock.elapsedRealtime() - at < CHANNEL_RETRY_MS) start(i)
         }
+        // Whatever copy is showing was told to pause (onPause): tell it the home is back. Option B's
+        // saved copy (offline, the computer away) took the connect() branch below without a resume,
+        // which left the page's own pause flag set and its clock stopped for good.
+        if (pageReady) js("window.tv && tv.resume()")
         if (pageReady && offline && alone()) {
-            js("window.tv && tv.resume()")   // option A: the built-in copy is the home, keep it fresh
+            // option A: the built-in copy is the home, nothing to look for
         } else if (pageReady && !offline) {
-            js("window.tv && tv.resume()")
-            // the computer may have gone off while the page was open: then the saved copy takes over
+            // the computer may have gone off while the page was open: then the saved copy takes over. After a wake the
+            // TV's Wi-Fi can take some seconds to come back, so keep looking for a while first (WakeRules.reachableWithin)
             val base = prefs.getString("bridge", null)
-            if (base != null && hasOffline()) io.execute {
-                if (!reachable(base)) main.post { if (resumed && !offline) { showOffline(); later(OFFLINE_RETRY_MS) } }
-            }
+            // its own thread: up to 15 s of looking must not hold up the io queue (apps, Watch Next, the inbox)
+            if (base != null && hasOffline()) Thread {
+                val there = WakeRules.reachableWithin({ reachable(base) }, { Thread.sleep(it) }, { android.os.SystemClock.elapsedRealtime() },
+                    { resumed && !offline })
+                if (!there) main.post { if (resumed && !offline) { showOffline(); later(WakeRules.OFFLINE_SOON_MS) } }
+            }.start()
         } else if (offline || fallback != null) connect()
-        io.execute { warmApps() }
+        if (appCache == null) io.execute { warmApps() }   // otherwise the package receiver below keeps the list fresh
+        io.execute { watchNextCache = readWatchNext().toString() }   // off the page's thread: TV.watchNext() answers from here
         Updater.resumed(this)   // the daily look for a new release (Home settings, Updates)
+        // Some TVs (a Hisense Google TV) stop the on-TV app (option C) in standby and refuse
+        // to restart it by themselves. Its BootReceiver is exported and starts its server on any
+        // intent, so poke it whenever the home comes forward. Harmless when it is not installed.
+        runCatching {
+            sendBroadcast(Intent("dev.couchtv.WAKE").setComponent(android.content.ComponentName("dev.couchtv.ontv", "dev.couchtv.ontv.BootReceiver")))
+        }
+    }
+
+    override fun onDestroy() {
+        if (SpotifyMediaListener.onStateChangedListener === spotifyPush) SpotifyMediaListener.onStateChangedListener = null
+        spotifyPush = null
+        runCatching { unregisterReceiver(packageChanged) }
+        runCatching { contentResolver.unregisterContentObserver(watchNextChanged) }
+        super.onDestroy()
     }
 
     override fun onPause() {
         super.onPause()
         resumed = false
+        WakeReturn.oursPaused(this)
+        wakeFrame = null
         try {
             val lp = window.attributes
             if (lp.screenBrightness == 0.0f) {
@@ -202,6 +301,64 @@ class MainActivity : Activity() {
         } catch (_: Exception) {}
         restoreTimeout(dream = true)   // the screensaver covered the home: timeout goes back
         js("window.tv && tv.pause && tv.pause()")   // the video background stops while an app is in front
+        // Nothing of the home can be seen now: stop the page's timers (its clock, its polls of the
+        // bridge, scene changes) and its script until onResume. On a Fire TV Cube (2 GB) the page
+        // kept polling the bridge every 3 and 5 s behind Netflix and under the screensaver, each
+        // music poll costing the TV a dumpsys. evaluateJavascript (tv.home, tv.pause) still runs.
+        // Not while the page is still loading (the TV's own home flashes up at boot): a paused load
+        // would only show the app grid.
+        if (pageReady) { web?.onPause(); web?.pauseTimers() }
+    }
+
+    private fun wakeContentReady(token: Any, ownDialog: Boolean): Boolean {
+        if (!resumed || isFinishing || isDestroyed) return false
+        if (ownDialog || fallback?.isShown == true) return true
+        val w = web ?: return false
+        if (!pageReady || !w.isShown) return false
+        val frame = wakeFrame
+        if (frame?.token !== token || frame.web !== w) {
+            requestWakeFrame(WakeFrame(token, w))
+            return false
+        }
+        return frame.drawn
+    }
+
+    /** A loaded page can still be a frame behind after resume, even when it never lost focus in standby. */
+    private fun requestWakeFrame(frame: WakeFrame) {
+        val w = frame.web
+        wakeFrame = frame
+        val request = ++wakeFrameRequest
+        fun stillShowing() = wakeFrame === frame && resumed &&
+            pageReady && web === w && w.isShown && !isFinishing && !isDestroyed
+        val drawn = Runnable {
+            if (stillShowing()) {
+                frame.drawn = true
+                WakeMask.homeChanged()
+            } else if (wakeFrame === frame) wakeFrame = null
+        }
+        w.postVisualStateCallback(request, object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                if (!stillShowing()) {
+                    if (wakeFrame === frame) wakeFrame = null
+                    return
+                }
+                // The visual-state callback runs before the draw. Wait for that frame to be submitted.
+                val observer = w.viewTreeObserver
+                if (Build.VERSION.SDK_INT >= 29 && w.isHardwareAccelerated) {
+                    observer.registerFrameCommitCallback { main.post(drawn) }
+                } else {
+                    observer.addOnDrawListener(object : ViewTreeObserver.OnDrawListener {
+                        override fun onDraw() {
+                            main.post {
+                                if (observer.isAlive) observer.removeOnDrawListener(this)
+                                drawn.run()
+                            }
+                        }
+                    })
+                }
+                w.invalidate()
+            }
+        })
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -222,6 +379,8 @@ class MainActivity : Activity() {
             if (event.action == KeyEvent.ACTION_UP && event.repeatCount == 0 && pageReady) js("window.tv && tv.settingsKey && tv.settingsKey()")
             return true
         }
+        // The mic/search button: the TV's own assistant opens, the page never sees it (VoiceKeys)
+        VoiceKeys.handle(this, event)?.let { return it }
         // The TV's own keys (TV/channels, guide, channel up and down, last channel, input): the home
         // uses none of them, and the WebView would swallow them. Hand them back unhandled so the TV's
         // own system gets them (Philips handles TV as an unhandled key fallback), for #90.
@@ -232,9 +391,67 @@ class MainActivity : Activity() {
         // The home screen never exits on BACK; the page decides what BACK means.
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_UP && pageReady) js("window.tv && tv.back()")
+            // held: a design's way out (Back held about 5 s switches it off), so the page hears the repeats
+            else if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 && pageReady) js("window.CouchDesign && CouchDesign.backHeld && CouchDesign.backHeld()")
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    // ---- settings and the account link from outside (FromComputer.kt says who may send them) ----
+
+    /**
+     * What a start carries and what to do with it; null when it carries nothing. [again]: what onCreate knows about
+     * being started again (null in onNewIntent, which is never repeated).
+     */
+    private fun startOf(i: Intent?, again: Boolean?): Pair<Intent, StartRules.Do>? {
+        if (i == null) return null
+        if (i.hasExtra(FromComputer.EXTRA)) return Handed.take(i.getStringExtra(FromComputer.EXTRA))?.let { it to StartRules.Do.TAKE }
+        if (!StartRules.has(i)) return null
+        val replay = again != null && (again || i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0 ||
+            StartRules.seen(AccountLink.kv(this), StartRules.startId((StartRules.SETTINGS + StartRules.LINK).associateWith { i.getStringExtra(it) }, taskId,
+                if (Build.VERSION.SDK_INT >= 24) Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0) else 0)))
+        val installed = runCatching { packageManager.getPackageInfo(packageName, 0).firstInstallTime }.getOrDefault(0L)
+        val setUp = StartRules.setUp(prefs.contains("config") || prefs.contains("bridge") || prefs.contains("pairing_key"),
+            AccountLink.linked(AccountLink.kv(this)), System.currentTimeMillis() - installed)
+        return i to StartRules.decide(StartRules.who(Build.VERSION.SDK_INT, startedBy()), replay, StartRules.hasLink(i), setUp)
+    }
+
+    /** The package Android says started this, never what the intent says about itself (EXTRA_REFERRER). */
+    private fun startedBy(): String? {
+        val mine = intent
+        return try { setIntent(Intent()); referrer?.takeIf { it.scheme == "android-app" }?.host } catch (e: Exception) { null } finally { setIntent(mine) }
+    }
+
+    private fun take(i: Intent, starting: Boolean) {
+        val settings = StartRules.hasSettings(i)
+        // only a start with settings changes settings
+        if (settings) readExtras(i) else AccountLink.readExtras(this, i)
+        if (starting) return
+        if (settings) {
+            startPhonePage()   // a computer added: its own page from now on, this one stops (none: it starts)
+            pageReady = false
+            offline = false
+            connect()
+        } else if (StartRules.hasLink(i)) setupDesign()
+    }
+
+    /** Nobody can say who sent it, and it would change what this TV has: the person at the TV decides. Not now is No. */
+    private var asking = false
+    private fun ask(i: Intent) {
+        if (asking || isFinishing || isDestroyed) return
+        asking = true
+        runCatching {
+            val d = android.app.AlertDialog.Builder(this)
+                .setTitle(if (StartRules.hasLink(i)) "Link this TV to a Couch TV account?" else "Change this TV's Couch TV settings?")
+                .setMessage("Only press Yes if you are doing this from your computer now.")
+                .setPositiveButton("Yes") { _, _ -> take(i, starting = false) }
+                .setNegativeButton("No", null)
+                .setOnDismissListener { asking = false }
+                .create()
+            d.show()
+            d.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
+        }.onFailure { asking = false }
     }
 
     /**
@@ -265,12 +482,81 @@ class MainActivity : Activity() {
         }
         e.apply()
         HomeAssistant.readExtras(this, i)   // smart home ("ha_b64"), kept apart from the page's settings
+        AccountLink.readExtras(this, i)     // Couch TV Setup: "account_link" and "design_code", kept apart too
     }
 
     // ---------------------------------------------------------------- finding the bridge
 
     /** No bridge anywhere (option A): the built-in copy is the home, and nothing to look for. */
     private fun alone() = prefs.getString("bridge", null) == null && BuildConfig.BRIDGES.isEmpty()
+
+    // ---------------------------------------------------------------- the phone's Home settings page
+
+    /**
+     * With no computer at home (option A), this TV serves the phone's Home settings page itself
+     * (PhoneServer.kt) on the home Wi-Fi, port 5400 (5401 if that is taken). With a computer, the computer
+     * serves it (bridge/phonepage.py), so nothing listens here. One server for the life of the app. It also
+     * answers smart home set up from a phone (/ha, PhoneHost.ha), so HaServer.kt does not start beside it.
+     * It listens on every interface on purpose: with Ethernet and Wi-Fi, Wi-Fi Direct while casting or a VPN,
+     * one picked address can differ from the one the QR names, and the Wi-Fi can change under it. The Host
+     * check, the key and the pairing guard it instead.
+     */
+    private fun startPhonePage() {
+        // a computer was added (apply.sh with BRIDGE_URL): the computer serves the page now, nothing listens here
+        if (!alone()) { phone?.let { runCatching { it.stop() } }; phone = null; return }
+        if (phone != null) return
+        val store = object : PhoneAuth.Store {
+            private val sp = applicationContext.getSharedPreferences("phonepage", MODE_PRIVATE)
+            override fun get(key: String): String? = sp.getString(key, null)
+            override fun put(key: String, value: String?) { sp.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply() }
+        }
+        val auth = PhoneAuth(store)
+        for (port in listOf(PhoneServer.PORT, PhoneServer.PORT + 1)) {
+            val srv = PhoneServer(PhoneHost(applicationContext), auth, port)
+            if (runCatching { srv.start(fi.iki.elonen.NanoHTTPD.SOCKET_READ_TIMEOUT, true) }.isSuccess) { phone = srv; return }
+        }
+    }
+
+    /** What the phone's page needs from Android: this app's files, and the home page through evaluateJavascript. */
+    private class PhoneHost(private val app: android.content.Context) : PhoneServer.Host {
+        override fun asset(path: String): java.io.InputStream? = runCatching { app.assets.open(path) }.getOrNull()
+        override fun page(code: String): JSONObject? {
+            val a = shown?.get()?.takeIf { !it.isFinishing && !it.isDestroyed && it.pageReady && it.web != null } ?: return null
+            val got = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            val done = java.util.concurrent.CountDownLatch(1)
+            a.main.post {
+                val w = a.web
+                if (w == null || !a.pageReady) done.countDown() else w.evaluateJavascript(code) { v -> got.set(v); done.countDown() }
+            }
+            if (!done.await(4, java.util.concurrent.TimeUnit.SECONDS)) return null
+            val v = got.get()?.takeIf { it.startsWith("{") } ?: return null
+            return runCatching { JSONObject(v) }.getOrNull()
+        }
+        override fun addPhoto(file: java.io.File): String? = shown?.get()?.copyPhoto(android.net.Uri.fromFile(file))
+        // an installed app's icon for the phone page's apps card (the same 256 px picture the home draws)
+        override fun appIcon(pkg: String): ByteArray? = shown?.get()?.let { a -> runCatching { a.iconImage(pkg) }.getOrNull() }
+        override fun photo(name: String): java.io.File? {
+            if (!Regex("[A-Za-z0-9_-]{1,64}\\.jpg").matches(name)) return null
+            return java.io.File(java.io.File(app.filesDir, "photos"), name).takeIf { it.isFile }
+        }
+        override fun deletePhoto(name: String) { photo(name)?.delete() }
+        override fun homeState(): JSONObject = JSONObject().put("on", true).put("held", HomeRole.held(app))
+        // the code was used or thrown away: Home settings' QR (and Edit on your phone) ask for the new one at once
+        override fun codeChanged() {
+            val a = shown?.get() ?: return
+            a.main.post { a.js("window.tv && tv.phoneLink && tv.phoneLink()") }
+        }
+        override fun showCode(code: String) {
+            val a = shown?.get() ?: return
+            a.main.post { a.js("window.tv && tv.phonePage && tv.phonePage('code', " + JSONObject.quote(code) + ")") }
+        }
+        override fun tmpDir(): java.io.File = app.cacheDir
+        // smart home set up from a phone on this same server (HaPhone.kt): no second server, no second port
+        override fun ha(method: String, path: String, query: Map<String, String>, body: String, hostHeader: String?, port: Int) =
+            HaPhone.handle(app, method, path, query, body, hostHeader, port) { name ->
+                runCatching { app.assets.open("www/tv/" + name).use { it.readBytes() } }.getOrNull()
+            }
+    }
 
     private fun connect() {
         if (probing) return
@@ -347,8 +633,12 @@ class MainActivity : Activity() {
 
     private fun makeWebView(): WebView = WebView(this).apply {
         setBackgroundColor(GROUND)
+        if (resumed) resumeTimers()   // a WebView made while the last one's pause is still in force (a renderer crash while covered)
         isFocusable = true
         isFocusableInTouchMode = true
+        // no ring round the whole screen when the page has the focus (a thin line round the welcome on a TCL,
+        // 23 Nov 2026): the page draws its own focus
+        if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
         overScrollMode = View.OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
@@ -357,8 +647,12 @@ class MainActivity : Activity() {
         settings.mediaPlaybackRequiresUserGesture = false
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.textZoom = 100
+        // a bridge served over https (#403): without this the WebView blocks the page's http://tvos.invalid
+        // pictures (app icons, Keep watching, photos) before shouldInterceptRequest can answer them
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         addJavascriptInterface(Native(), "TVOS")
-        addJavascriptInterface(HomeAssistant.Page(this@MainActivity, this), "TVHA")   // smart home, see HomeAssistant.kt
+        addJavascriptInterface(HaPage(this@MainActivity, this), "TVHA")   // smart home, see HaPage.kt
+        addJavascriptInterface(MatterPage(this@MainActivity, this), "TVMATTER")   // Matter devices, see MatterPage.kt
         addJavascriptInterface(Updater.Page(this@MainActivity, this), "TVUP")   // updates from GitHub releases, see Updater.kt
         webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String) {
@@ -367,6 +661,7 @@ class MainActivity : Activity() {
                     removeFallback()
                     view.visibility = View.VISIBLE
                     view.requestFocus()
+                    WakeMask.homeChanged()
                     // the live page is up: bring the saved copy up to date if the page changed
                     if (!offline) prefs.getString("bridge", null)?.let { b -> io.execute { syncOffline(b) } }
                 }
@@ -392,10 +687,22 @@ class MainActivity : Activity() {
                 val u = req.url
                 if (u.host == OFFLINE_HOST) return offlineFile(u.path ?: "")
                 if (u.host != "tvos.invalid") return null
+                if (u.pathSegments.firstOrNull() == "webdata") {
+                    // the web widgets' relay (WebData.kt): news feeds and share prices, by id only
+                    val (code, body) = WebData.answer(u)
+                    return WebResourceResponse("application/json", "utf-8", code, if (code == 200) "OK" else "Error",
+                        mapOf("Cache-Control" to "no-store", "Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(body.toByteArray(Charsets.UTF_8)))
+                }
                 if (u.pathSegments.firstOrNull() == "photo") {
                     // the household's own photos (Home settings), copied in by the file picker
                     val f = photoFile(u.lastPathSegment ?: "") ?: return null
                     return WebResourceResponse("image/jpeg", null, f.inputStream()).apply {
+                        responseHeaders = mapOf("Cache-Control" to "max-age=86400")
+                    }
+                }
+                if (u.pathSegments.firstOrNull() == "bing-daily-photo") {
+                    val image = bingDailyPhoto.open(u.lastPathSegment.orEmpty()) ?: return null
+                    return WebResourceResponse("image/jpeg", null, image).apply {
                         responseHeaders = mapOf("Cache-Control" to "max-age=86400")
                     }
                 }
@@ -528,7 +835,16 @@ class MainActivity : Activity() {
         }
     }
 
+    // a debug build made with -PstudioTestUrl points the page's design_store at the same test site (AccountLink.testStoreBase)
     private fun offlineFile(path: String): WebResourceResponse {
+        val r = offlineFileRaw(path)
+        val line = AccountLink.testStoreLine(AccountLink.testStoreBase())
+        if (line.isEmpty() || path.removePrefix("/tv/") != "config.js" || r.statusCode != 200) return r
+        val text = r.data.bufferedReader().readText() + line
+        return WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(text.toByteArray()))
+    }
+
+    private fun offlineFileRaw(path: String): WebResourceResponse {
         val rel = path.removePrefix("/tv/").ifEmpty { "index.html" }
         val notFound = { WebResourceResponse("text/plain", "utf-8", 404, "Not found", emptyMap(), ByteArrayInputStream(ByteArray(0))) }
         if (rel.contains("..")) return notFound()
@@ -563,7 +879,8 @@ class MainActivity : Activity() {
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "webp" -> "image/webp"
-            "mp4" -> "video/mp4"   // a scene's own clip (home.my_scenes[].video)
+            "mp4" -> "video/mp4"   // a scene's own clip (home.my_scenes[].video), a design's loop (background.video)
+            "webm" -> "video/webm"
             "svg" -> "image/svg+xml"
             "woff2" -> "font/woff2"
             else -> "application/octet-stream"
@@ -592,6 +909,20 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- what the page can ask for
 
     inner class Native {
+        @JavascriptInterface
+        fun fotmobScores(): String = fotMobScores.current()
+        @JavascriptInterface
+        fun spotifyMusic(): String = spotifyPlayer.current()
+
+        @JavascriptInterface
+        fun spotifyKey(command: String): Boolean = spotifyPlayer.key(command)
+
+        /** Media session access given (Couch TV Setup grants it from the computer): Now playing for any music app, no computer after. */
+        @JavascriptInterface
+        fun musicAccess(): Boolean = spotifyPlayer.access()
+
+        @JavascriptInterface
+        fun dailyBingPhoto(): String = bingDailyPhoto.current()
         @JavascriptInterface
         fun apps(): String {
             val out = JSONArray()
@@ -657,6 +988,15 @@ class MainActivity : Activity() {
             return true
         }
 
+        /** This launcher relays the web widgets' sources (WebData.kt, http://tvos.invalid/webdata). */
+        @JavascriptInterface
+        fun webData(): Boolean = true
+
+        /** The phone's Home settings page on this TV with no computer (PhoneServer.kt): its address with a
+         *  pairing code, for Home settings' QR and Hold OK, Edit on your phone. "null": no page here. */
+        @JavascriptInterface
+        fun phoneLink(): String = phone?.link(PhoneServer.lanAddress())?.toString() ?: "null"
+
         /** Opens an http(s) web link in the TV's browser (used by custom cards with a url). */
         @JavascriptInterface
         fun openUrl(url: String): Boolean {
@@ -677,9 +1017,48 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun is24Hour(): Boolean = android.text.format.DateFormat.is24HourFormat(this@MainActivity)
 
+        /** Is the TV saving power (Android's power save mode)? A design's video background then keeps its still picture (bg-video.js). */
+        @JavascriptInterface
+        fun powerSave(): Boolean = try {
+            getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode ?: false
+        } catch (e: Exception) {
+            false
+        }
+
         /** Is couch-tv the home? "held", "google_tv" (explain the Home button watch) or "ask" (HomeRole.kt, #98). */
         @JavascriptInterface
         fun homeState(): String = HomeRole.state(this@MainActivity)
+
+        /** Step 1's plain "When you switch the TV on" line (WakeRules.switchOnLine): what this TV will really do. */
+        @JavascriptInterface
+        fun switchOnLine(): String = try {
+            val google = runCatching { packageManager.getPackageInfo(WakeRules.GOOGLE_TV_HOME, 0); true }.getOrDefault(false)
+            WakeRules.switchOnLine(WakeReturn.means(this@MainActivity), google, WakeReturn.enabled(this@MainActivity))
+        } catch (e: Exception) { "" }
+
+        /** Home settings, Open Couch TV when the TV comes on (WakeReturn): is it on? */
+        @JavascriptInterface
+        fun wakeOn(): Boolean = WakeReturn.enabled(this@MainActivity)
+
+        /** Home settings, This TV, Running: is a computer with Couch TV Setup looking after this TV right now (couchtv_helper_seen is fresh) and the TV's own switch On? With the switch Off nothing opens Couch TV, so the row must not say it does. */
+        @JavascriptInterface
+        fun helperSeen(): Boolean = runCatching { WakeReturn.helperFresh(this@MainActivity) && WakeReturn.enabled(this@MainActivity) }.getOrDefault(false)
+
+        @JavascriptInterface
+        fun setWakeOn(on: Boolean): Boolean {
+            WakeReturn.setEnabled(this@MainActivity, on)
+            if (on) runCatching { FireWatch.clearDeclined(this@MainActivity) }   // asked for again: the watch is wanted again (row 24)
+            return on
+        }
+
+        /** Home settings, Keep debugging on (KeepDebugging): null-safe "on", "off", or "" where a computer never granted it. */
+        @JavascriptInterface
+        fun debugKeep(): String = runCatching {
+            if (!KeepDebugging.granted(this@MainActivity)) "" else if (KeepDebugging.wanted(this@MainActivity)) "on" else "off"
+        }.getOrDefault("")
+
+        @JavascriptInterface
+        fun setDebugKeep(on: Boolean): Boolean { KeepDebugging.setWanted(this@MainActivity, on); return on }
 
         /** Asks Android to make couch-tv the home (its own chooser). False when this TV has none. */
         @JavascriptInterface
@@ -690,7 +1069,7 @@ class MainActivity : Activity() {
 
         /** Android's Watch Next list (what each app says you are in the middle of), as JSON. */
         @JavascriptInterface
-        fun watchNext(): String = readWatchNext().toString()
+        fun watchNext(): String = watchNextCache ?: readWatchNext().toString().also { watchNextCache = it }   // the first ask reads; later ones answer at once
 
         /** Opens one Watch Next item (its row id) in the app that owns it. */
         @JavascriptInterface
@@ -767,6 +1146,64 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun version(): String = BuildConfig.VERSION_NAME
+
+        /** Total memory in MB (0 if unknown), sent with a design fetch only (design-code.js, TvReport.kt). */
+        @JavascriptInterface
+        fun memoryMb(): Int = TvReport.memoryMb(this@MainActivity)
+
+        /** The kind of TV (platform, sdk, memMb, res, model) as JSON, sent with a design fetch only (TvReport.profileJson). */
+        @JavascriptInterface
+        fun tvProfile(): String = TvReport.profileJson(this@MainActivity)
+
+        // Couch TV Setup's link to the account (AccountLink.kt). The page only learns whether there is one,
+        // never the link itself; the design code Setup brought is handed over until the page says it is done.
+        @JavascriptInterface
+        fun accountLinked(): Boolean = AccountLink.linked(AccountLink.kv(this@MainActivity))
+
+        @JavascriptInterface
+        fun setupDesignCode(): String = AccountLink.pendingCode(AccountLink.kv(this@MainActivity), System.currentTimeMillis()) ?: ""
+
+        @JavascriptInterface
+        fun setupDesignDone() = AccountLink.codeDone(AccountLink.kv(this@MainActivity))
+
+        @JavascriptInterface
+        fun unlinkAccount(): Boolean {
+            val kv = AccountLink.kv(this@MainActivity)
+            val had = AccountLink.token(kv)
+            AccountLink.unlink(kv)
+            had?.let { AccountLink.letGo(it) }
+            return true
+        }
+
+        // Setup asked for a look while this page was not ready: true once, then false
+        @JavascriptInterface
+        fun checkInboxPending(): Boolean = takeCheckPending()
+
+        // The account's TV inbox, asked from here so the link never reaches the page: the answer (a checked
+        // code and title, or a state) comes back through tv.accountInbox. False: no link, or a look is running.
+        @JavascriptInterface
+        fun accountInbox(): Boolean {
+            val kv = AccountLink.kv(this@MainActivity)
+            if (!AccountLink.linked(kv) || !inboxBusy.compareAndSet(false, true)) return false
+            io.execute {
+                val r = try { AccountLink.inbox(kv) } finally { inboxBusy.set(false) }
+                main.post { js("window.tv && tv.accountInbox && tv.accountInbox(" + JSONObject.quote(r.toString()) + ")") }
+            }
+            return true
+        }
+
+        // The pool's readings or a switch, through the account (AccountLink.pool, lane C). The link never reaches the page;
+        // the answer comes back through tv.accountPool. False: no link, or the page asked for something else.
+        @JavascriptInterface
+        fun accountPool(arg: String?): Boolean {
+            val kv = AccountLink.kv(this@MainActivity)
+            if (!AccountLink.linked(kv) || AccountLink.poolBody(arg) == null) return false
+            io.execute {
+                val r = AccountLink.pool(kv, arg)
+                main.post { js("window.tv && tv.accountPool && tv.accountPool(" + JSONObject.quote(r.toString()) + ")") }
+            }
+            return true
+        }
 
         /** Home settings, About, Restart home: what a force-stop and Home would do, from the remote. */
         @JavascriptInterface
@@ -896,6 +1333,47 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun kept(key: String): String? = getSharedPreferences("page", MODE_PRIVATE).getString(key, null)
 
+        // couch-tv Studio's Batteries widget (Batteries.kt): the paired remotes and controllers and their charge
+        @JavascriptInterface
+        fun batteries(): String = Batteries.read(this@MainActivity)
+
+        // Android 12 and newer: Android's own "Nearby devices" question, once, from the widget's OK
+        @JavascriptInterface
+        fun askBatteries(): Boolean {
+            if (Batteries.allowed(this@MainActivity)) return true
+            runOnUiThread { try { requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT), 78) } catch (e: Exception) {} }
+            return false
+        }
+
+        // couch-tv Studio's home widgets (AtHome.kt): the things typed at home go in their own store,
+        // left out of Android's backups, never in the page's storage
+        @JavascriptInterface
+        fun keepPrivate(key: String, value: String) {
+            AtHome.prefs(this@MainActivity).edit().putString(key, value).apply()
+        }
+
+        @JavascriptInterface
+        fun keptPrivate(key: String): String? = AtHome.prefs(this@MainActivity).getString(key, null)
+
+        // the Agenda's calendar, read off the page's thread and answered through tv.calendarText
+        @JavascriptInterface
+        fun calendar(url: String, id: String) {
+            if (!Regex("[A-Za-z0-9]{1,40}").matches(id)) return
+            Thread {
+                val (ok, text) = AtHome.calendar(url)
+                main.post { js("window.tv && tv.calendarText && tv.calendarText(" + JSONObject.quote(id) + "," + ok + "," + JSONObject.quote(text) + ")") }
+            }.start()
+        }
+
+        // today's screen time (Android's usage numbers), once usage access is allowed
+        @JavascriptInterface
+        fun screenTime(): String = AtHome.screenTime(this@MainActivity) { pkg ->
+            try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (e: Exception) { pkg }
+        }
+
+        @JavascriptInterface
+        fun openUsageAccess(): Boolean = AtHome.usageAccessIntent(this@MainActivity)?.let { start(it) } ?: false
+
         // Home settings, "Your photos": the TV's own file picker, where it has one. Many Android TV
         // and Google TV builds ship without one, and then the page offers a web address instead.
         @JavascriptInterface
@@ -918,7 +1396,191 @@ class MainActivity : Activity() {
         fun removePhoto(name: String) {
             photoFile(name)?.delete()
         }
+
+        // An account photo (Couch TV Studio, Phase 2): the page hands over the photo's id and the store's short lived link; this
+        // copies the file into the TV's own photo folder as acc_<id>.jpg, so it keeps showing after the link runs out. Only our
+        // store's private photo path over https, no redirects, a JPEG of at most 2 MB. Answers tv.accountPhotoFetched(id, ok).
+        @JavascriptInterface
+        fun fetchAccountPhoto(id: String, url: String) {
+            if (!Regex("[0-9a-f]{24}").matches(id)) return
+            if (!Regex("https://[a-z0-9-]{8,40}\\.supabase\\.co/storage/v1/object/sign/tvd-photos/[0-9a-f-]{36}/[0-9a-f]{24}\\.jpg\\?token=[A-Za-z0-9._-]+").matches(url)) return
+            Thread {
+                var ok = false
+                val name = "acc_$id.jpg"
+                val tmp = java.io.File(photoDir, "acc_$id.part")
+                try {
+                    val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                    c.connectTimeout = 15000
+                    c.readTimeout = 30000
+                    c.instanceFollowRedirects = false
+                    if (c.responseCode == 200) {
+                        val max = 2 * 1024 * 1024
+                        var total = 0
+                        var first = ByteArray(0)
+                        c.inputStream.use { input ->
+                            tmp.outputStream().use { out ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    if (total == 0) first = buf.copyOf(minOf(n, 3))
+                                    total += n
+                                    if (total > max) { total = -1; break }
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        val jpeg = first.size == 3 && first[0] == 0xFF.toByte() && first[1] == 0xD8.toByte() && first[2] == 0xFF.toByte()
+                        if (total > 0 && jpeg) ok = tmp.renameTo(java.io.File(photoDir, name))
+                    }
+                } catch (e: Exception) {
+                    ok = false
+                }
+                if (!ok) tmp.delete()
+                main.post { js("window.tv && tv.accountPhotoFetched && tv.accountPhotoFetched('" + id + "', " + ok + ")") }
+            }.start()
+        }
+
+        // ---------------- Spotify local media session ----------------
+        @JavascriptInterface
+        fun spotifyState(): String {
+            val listener = SpotifyMediaListener.instance
+            return listener?.currentStateJson()?.toString() ?: JSONObject().apply {
+                put("available", false)
+                put("package", JSONObject.NULL)
+                put("state", "stopped")
+                put("has_permission", SpotifyMediaListener.hasNotificationAccess(this@MainActivity))
+                put("listener_connected", SpotifyMediaListener.isListenerConnected())
+            }.toString()
+        }
+
+        @JavascriptInterface
+        fun spotifyControl(action: String, param: Long): Boolean {
+            return SpotifyMediaListener.instance?.executeControl(action, param) ?: false
+        }
+
+        @JavascriptInterface
+        fun spotifyHasPermission(): Boolean {
+            return SpotifyMediaListener.hasNotificationAccess(this@MainActivity)
+        }
+
+        @JavascriptInterface
+        fun spotifyOpenApp(): Boolean {
+            return SpotifyMediaListener.instance?.openSessionApp(this@MainActivity) ?: false
+        }
+
+        @JavascriptInterface
+        fun audioOutputInfo(): String {
+            return try {
+                val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+                val devs = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+                // Priority: Bluetooth -> HDMI/ARC -> USB/Wired -> Built-in speaker
+                val bt = devs.firstOrNull {
+                    it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    (Build.VERSION.SDK_INT >= 31 && (it.type == 26 || it.type == 27)) // BLE_HEADSET / BLE_SPEAKER
+                }
+                val hdmi = devs.firstOrNull {
+                    it.type == android.media.AudioDeviceInfo.TYPE_HDMI ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_HDMI_ARC ||
+                    (Build.VERSION.SDK_INT >= 31 && it.type == 29) // TYPE_HDMI_EARC
+                }
+                val wired = devs.firstOrNull {
+                    it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    it.type == android.media.AudioDeviceInfo.TYPE_LINE_DIGITAL
+                }
+                val chosen = bt ?: hdmi ?: wired ?: devs.firstOrNull {
+                    it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                }
+                val type = when {
+                    bt != null -> "bluetooth"
+                    hdmi != null -> "hdmi"
+                    wired != null -> "wired"
+                    else -> "speaker"
+                }
+                val name = chosen?.productName?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: ""
+                JSONObject().apply {
+                    put("type", type)
+                    put("name", name)
+                }.toString()
+            } catch (e: Exception) {
+                """{"type":"speaker","name":""}"""
+            }
+        }
+
+        @JavascriptInterface
+        fun openAudioOutput(): Boolean {
+            return openSettingsScreen("bluetooth") || startSettings(Intent(Settings.ACTION_SOUND_SETTINGS))
+        }
+
+        @JavascriptInterface
+        fun musicFadeStart(): Boolean {
+            return try {
+                val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+                savedMusicVolume = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun musicFadeStep(fraction: Float): Boolean {
+            return try {
+                val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+                val base = savedMusicVolume ?: am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).also {
+                    savedMusicVolume = it
+                }
+                val target = (base * fraction.coerceIn(0f, 1f)).toInt()
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun musicFadeRestore(): Boolean {
+            return try {
+                val orig = savedMusicVolume ?: return true
+                savedMusicVolume = null
+                val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, orig, 0)
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+        // Reminders (reminders.js): Android's own speech screen (Google's "Speak now" on Google TV),
+        // which listens through the remote's mic and hands back what was said as text. The words go
+        // to the TV's voice service only; the page gets them through tv.heard().
+        @JavascriptInterface
+        fun canListen(): Boolean = packageManager.resolveActivity(speechIntent(""), 0) != null
+
+        @JavascriptInterface
+        fun listen(prompt: String): Boolean {
+            val i = speechIntent(prompt)
+            if (packageManager.resolveActivity(i, 0) == null) return false
+            main.post {
+                try {
+                    startActivityForResult(i, LISTEN)
+                } catch (e: Exception) {
+                    js("window.tv && tv.heard && tv.heard(null)")
+                }
+            }
+            return true
+        }
     }
+
+    private fun speechIntent(prompt: String): Intent =
+        Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            .apply { if (prompt.isNotBlank()) putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, prompt.take(80)) }
 
     // ---------------------------------------------------------------- the household's own photos
 
@@ -927,10 +1589,19 @@ class MainActivity : Activity() {
         val open = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/jpeg", "image/png", "image/webp"))
-        if (packageManager.resolveActivity(open, 0) != null) return open
         val get = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-        return if (packageManager.resolveActivity(get, 0) != null) get else null
+        return withRealPicker(open) ?: withRealPicker(get)
+    }
+
+    /** The intent, if something other than a placeholder answers it (#382). With a placeholder beside one real
+     *  picker, that picker is named, so Android does not ask which of the two to use. */
+    private fun withRealPicker(i: Intent): Intent? {
+        val all = packageManager.queryIntentActivities(i, 0).map { it.activityInfo }
+        val real = all.filterNot { isPlaceholderPicker(it.packageName) }
+        if (real.isEmpty()) return null
+        if (real.size == 1 && all.size > 1) i.setClassName(real[0].packageName, real[0].name)
+        return i
     }
 
     private val photoDir get() = java.io.File(filesDir, "photos").apply { mkdirs() }
@@ -945,6 +1616,11 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == HomeRole.REQUEST) { js("window.tv && tv.homeAnswered && tv.homeAnswered(" + HomeRole.held(this) + ")"); return }
+        if (requestCode == LISTEN) {
+            val said = if (resultCode == RESULT_OK) data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() else null
+            js("window.tv && tv.heard && tv.heard(" + (said?.let { JSONObject.quote(it.take(300)) } ?: "null") + ")")
+            return
+        }
         if (requestCode != PICK_PHOTOS) return
         val uris = mutableListOf<android.net.Uri>()
         if (resultCode == RESULT_OK && data != null) {
@@ -971,6 +1647,7 @@ class MainActivity : Activity() {
             while (bounds.outWidth / (sample * 2) >= 1920 && bounds.outHeight / (sample * 2) >= 1080) sample *= 2
             val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
             val raw = contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) } ?: return null
+            var taken = ""
             val turn = try {
                 contentResolver.openInputStream(uri)?.use {
                     val exif = if (Build.VERSION.SDK_INT >= 24) android.media.ExifInterface(it) else {
@@ -978,6 +1655,8 @@ class MainActivity : Activity() {
                         val tmp = java.io.File.createTempFile("exif", ".jpg", cacheDir)
                         try { tmp.outputStream().use { o -> it.copyTo(o) }; android.media.ExifInterface(tmp.path) } finally { tmp.delete() }
                     }
+                    // the day it was taken goes in its name, for On this day (athome.js nameDate)
+                    taken = AtHome.takenNote(exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL) ?: exif.getAttribute(android.media.ExifInterface.TAG_DATETIME))
                     when (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
                         6 -> 90f; 3 -> 180f; 8 -> 270f; else -> 0f
                     }
@@ -988,7 +1667,7 @@ class MainActivity : Activity() {
             val scale = minOf(1f, maxOf(1920f / w, 1080f / h))
             val m = android.graphics.Matrix().apply { postRotate(turn); postScale(scale, scale) }
             val bmp = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
-            val name = "p" + System.currentTimeMillis().toString(36) + "-" + (1000 + (Math.random() * 9000).toInt()) + ".jpg"
+            val name = "p" + System.currentTimeMillis().toString(36) + "-" + (1000 + (Math.random() * 9000).toInt()) + taken + ".jpg"
             java.io.File(photoDir, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }
             if (bmp !== raw) bmp.recycle()
             raw.recycle()
@@ -1001,10 +1680,13 @@ class MainActivity : Activity() {
     /**
      * An input list screen, if this TV has one. Makers name it differently, so each guess is checked
      * with resolveActivity: a wrong guess is skipped and, with none left, the Input button is hidden.
+     * CVTE TVs (StarSat and other Droidlogic builds) have no list, only their own player on the last
+     * used input: its action, then the TifLauncher app, which has no TV launcher entry (#320).
      */
     private fun inputsIntent(): Intent? = INPUT_ACTIONS.asSequence()
         .map { Intent(it) }
         .firstOrNull { packageManager.resolveActivity(it, 0) != null }
+        ?: try { packageManager.getLaunchIntentForPackage(CVTE_TIF_LAUNCHER) } catch (e: Exception) { null }
 
     /** HDMI and the other passthrough inputs Android lists, minus any the TV's owner hid. */
     private fun passthroughInputs(): List<TvInputInfo> = try {
@@ -1137,15 +1819,41 @@ class MainActivity : Activity() {
     }
 
     @Volatile private var appCache: List<Pair<ResolveInfo, String>>? = null
+    /** System broadcasts only; Android 13 and newer insist on saying whether other apps may send them (they may not). */
+    private fun listenForChanges(filter: android.content.IntentFilter) {
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(packageChanged, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(packageChanged, filter)
+    }
+    private val packageChanged = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: Intent) { io.execute { warmApps() } }
+    }
+    /** Android's Watch Next rows as the page last asked for them (JSON), kept up to date off the page's thread. */
+    @Volatile private var watchNextCache: String? = null
+    private val watchNextChanged = object : android.database.ContentObserver(main) {
+        override fun onChange(selfChange: Boolean) { io.execute { watchNextCache = readWatchNext().toString() } }
+    }
 
     /** The TV's apps with their labels. Cached: reading labels for 30 apps is slow on this TV. */
     private fun tvApps(): List<ResolveInfo> = appList().map { it.first }
 
-    private fun appList(): List<Pair<ResolveInfo, String>> = appCache ?: synchronized(this) {
-        appCache ?: run {
+    private fun appList(): List<Pair<ResolveInfo, String>> = appCache ?: synchronized(this) { appCache ?: buildAppList().also { appCache = it } }
+
+    /** Reads the installed apps and their labels: slow (30 apps on a Fire TV take a while), so never on the page's thread while a copy exists. */
+    private fun buildAppList(): List<Pair<ResolveInfo, String>> = run {
             val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
-            // Fire TV apps that declare only LAUNCHER: the Appstore and Audible (#238).
-            val extra = listOf("com.amazon.venezia", "com.audible.application.firetv").flatMap {
+            // Some apps declare only LAUNCHER: add the Fire TV defaults and the user's explicit choices.
+            val launcherPkgs = mutableSetOf("com.amazon.venezia", "com.audible.application.firetv")
+            val savedOrder = runCatching {
+                val raw = getSharedPreferences("page", MODE_PRIVATE).getString("tvhome.order.tv", null)
+                raw?.let { org.json.JSONObject(it).optJSONArray("packages") }
+            }.getOrNull()
+            val shown = runCatching {
+                prefs.getString("config", null)?.let { JSONObject(it).optJSONObject("home")?.optJSONArray("show_packages") }
+            }.getOrNull()
+            listOfNotNull(savedOrder, shown).forEach { packages ->
+                for (i in 0 until packages.length()) packages.optString(i).takeIf { it.isNotEmpty() }?.let(launcherPkgs::add)
+            }
+            val extra = launcherPkgs.flatMap {
                 packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(it), 0)
             }
             (packageManager.queryIntentActivities(q, 0) + extra)
@@ -1153,14 +1861,16 @@ class MainActivity : Activity() {
                 .distinctBy { it.activityInfo.packageName }
                 .map { it to it.loadLabel(packageManager).toString() }
                 .sortedBy { it.second.lowercase() }
-                .also { appCache = it }
-        }
     }
 
     /** Builds the app list and every banner ahead of time, so the page never waits for them. */
     private fun warmApps() {
-        appCache = null
-        appList().forEach { bannerImage(it.first.activityInfo.packageName) }
+        // The fresh list replaces the old one in a single step: emptying the cache first made the page's
+        // synchronous TV.apps() wait for the whole rescan, and on a Fire TV Cube that held the page for
+        // seconds right after every return to the home (a Chromium trace showed 6 s key latency).
+        val fresh = buildAppList()
+        appCache = fresh
+        fresh.forEach { bannerImage(it.first.activityInfo.packageName) }
     }
 
     /** The app's TV banner as a JPEG: memory, then disk, then drawn fresh. */
@@ -1710,6 +2420,7 @@ class MainActivity : Activity() {
         fallback = scroll
         root.addView(scroll, MATCH)
         grid.getChildAt(0)?.requestFocus()
+        WakeMask.homeChanged()
     }
 
     private fun label(text: String, pad: Int) = TextView(this).apply {
@@ -1747,9 +2458,17 @@ class MainActivity : Activity() {
 
     companion object {
         @Volatile private var shown: java.lang.ref.WeakReference<MainActivity>? = null
+        /** The phone's Home settings page with no computer (option A), started once for the app's life. */
+        @Volatile private var phone: PhoneServer? = null
+
+        /** The port of the phone's Home settings page server while it runs (it serves /ha too), else null. */
+        fun phonePagePort(): Int? = phone?.takeIf { it.isAlive }?.listeningPort?.takeIf { it > 0 }
 
         /** True while the home is resumed (in front). FireWatch checks this after a move to front on Android 10 (issue #202). */
         fun isInFront(): Boolean = shown?.get()?.resumed == true
+
+        internal fun wakeContentReady(token: Any, ownDialog: Boolean): Boolean =
+            shown?.get()?.wakeContentReady(token, ownDialog) == true
 
         /** What onNewIntent does for a Home press, for when FireWatch brought the home back without a new intent. */
         fun backToFirstTile() {
@@ -1758,14 +2477,30 @@ class MainActivity : Activity() {
         }
 
         /** A TV's name, as apply.sh passes it: small letters, digits and dashes. */
+        /** Couch TV Setup left a design code: the page, when it is up, gets the design now. */
+        fun setupDesign() { shown?.get()?.let { a -> a.main.post { a.js("window.tv && tv.setupDesign && tv.setupDesign()") } } }
+
+        /** Couch TV Setup says a design is waiting in the account's inbox: the page, when it is up, looks now. When it is not up yet (a cold
+         *  start), the ask is kept in [checkPending] and the page takes it as soon as it is ready ([checkInboxPending]). */
+        @Volatile private var checkPending = false
+        fun checkInbox(): Boolean {
+            val a = shown?.get()
+            if (a == null) { checkPending = true; return true }
+            a.main.post { a.js("window.tv && tv.checkInboxNow && tv.checkInboxNow()") }
+            return true
+        }
+        fun isShowing(): Boolean = shown?.get() != null
+        fun takeCheckPending(): Boolean { val p = checkPending; checkPending = false; return p }
         private val TV_NAME = Regex("[a-z0-9-]{1,32}")
 
         private val INPUT_ACTIONS = listOf(
             "android.settings.TV_INPUT_SETTINGS",           // some Android TV builds
             "com.android.tv.action.VIEW_INPUTS",            // the Live Channels input picker
             "com.google.android.tv.action.VIEW_INPUTS",
-            "android.media.tv.action.SETUP_INPUTS"          // the system list of TV inputs
+            "android.media.tv.action.SETUP_INPUTS",         // the system list of TV inputs
+            "com.cvte.intent.ACTION_TIF_PLAYER"             // CVTE's input player, on the last input (#320)
         )
+        private const val CVTE_TIF_LAUNCHER = "com.cvte.tiflauncher"
         private const val MAX_PHOTOS = 50   // same as MAX_PHOTOS in tv-home/web/app.js and bridge/server.py
         private const val RETRY_MS = 15_000L
         private const val OFFLINE_RETRY_MS = 60_000L   // looking for the bridge while the saved copy shows
@@ -1774,6 +2509,7 @@ class MainActivity : Activity() {
         private const val SLOW_MS = 2_500L
         private const val NET_WAIT_MS = 15_000L   // at power-on, how long the first load waits for Wi-Fi
         private const val PICK_PHOTOS = 41
+        private const val LISTEN = 43   // reminders: Android's speech screen
         // The screensaver: Google TV's Ambient mode settings (source and the Google Photos albums),
         // the short screen timeout the home sets for a moment, and what to put back afterwards.
         private const val AMBIENT_SETTINGS = "dreamx.two.panel.SETTINGS"

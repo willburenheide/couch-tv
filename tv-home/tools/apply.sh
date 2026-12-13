@@ -31,11 +31,13 @@
 # APK defaults to the one scripts/build-apk.sh builds. KEEP_SETUP is no longer needed: the setup
 # wizard always stays on.
 #
-# Privacy clean (Beta, opt in, docs/PRIVACY.md): PRIVACY=1 also switches off the known tracking, ad
+# Privacy clean (opt in, docs/PRIVACY.md): PRIVACY=1 also switches off the known tracking, ad
 # and ACR apps from privacy-list.txt that this TV has, through the same safety check and undo list
 # as EXTRA_OFF. Without PRIVACY=1 nothing about it changes.
 # Dry run: DRY_RUN=1 only lists what would be switched off and left on, and why. It installs
 # nothing, switches nothing off and writes no files. Without TV_IP it prints the privacy list.
+# Screen time (opt in): SCREEN_TIME=1 lets the home read Android's usage numbers for couch-tv Studio's
+# Screen time widget (usage access). They stay on the TV. undo.sh takes it back.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -76,7 +78,7 @@ LIST="$HERE/../tvs/$TV_NAME.disabled"
 WIZARD=com.google.android.tungsten.setupwraith
 # Never switched off, and switched back on if an older couch-tv (0.10 and before) switched them off:
 # the TV's own home screens and the setup wizard. Without them some Google TVs crash at every start.
-NEVER_OFF="com.google.android.apps.tv.launcherx com.google.android.tvlauncher com.quickplay.android.bellmediaplayer $WIZARD"
+NEVER_OFF="com.google.android.apps.tv.launcherx com.google.android.tvlauncher com.google.android.leanbacklauncher com.quickplay.android.bellmediaplayer np.com.geniussystems.android.atv.launcher $WIZARD"
 WANT=""
 # KEEP_AMBIENT=1 keeps Google TV's ambient mode (the screensaver, and the Google Photos albums
 # that come with it) switched on: it is the TV's own, and the screensaver quick button opens it.
@@ -209,6 +211,13 @@ esac
 # The screensaver quick button cuts the screen timeout for a moment (its own screensaver refuses
 # apps), which needs "modify system settings".
 "$PY" "$T" shell "appops set app.couchtv.launcher WRITE_SETTINGS allow" > /dev/null 2>&1 || true
+# Spotify local media session reading needs notification access (no accounts, local only).
+"$PY" "$T" shell "cmd notification allow_listener app.couchtv.launcher/app.couchtv.launcher.SpotifyMediaListener" > /dev/null 2>&1 || true
+# couch-tv Studio's Screen time widget reads Android's usage numbers: only with SCREEN_TIME=1.
+# Without it nothing changes (a switch made in the TV's own Usage access screen stays as it is).
+if [ "${SCREEN_TIME:-}" = 1 ]; then
+  "$PY" "$T" shell "appops set app.couchtv.launcher GET_USAGE_STATS allow" > /dev/null 2>&1 || true
+fi
 
 echo "2/4  Keeping the TV's own home and setup on"
 present=$("$PY" "$T" shell "pm list packages" | sed 's/package://')
@@ -254,7 +263,12 @@ if echo "$SMART" | grep -qx doorbell; then
 elif "$PY" "$T" shell "appops get app.couchtv.launcher SYSTEM_ALERT_WINDOW" 2> /dev/null | grep -q allow; then
   "$PY" "$T" shell "appops set app.couchtv.launcher SYSTEM_ALERT_WINDOW default"
 fi
-"$PY" "$T" shell "am force-stop app.couchtv.launcher; am start -n $HOME_ACT --es bridge ${BRIDGE_URL:-none} --es config_b64 $CFG64 --es ha_b64 $HA64 ${TV_ID:+--es tv $TV_ID} --es key \"${PAIRING_KEY:-}\""
+SETS="--es bridge ${BRIDGE_URL:-none} --es config_b64 $CFG64 --es ha_b64 $HA64 ${TV_ID:+--es tv $TV_ID} --es key \"${PAIRING_KEY:-}\""
+# FromComputer only answers a computer over ADB (0.13.15). An older app has no such screen: then the old way.
+STARTED=$("$PY" "$T" shell "am force-stop app.couchtv.launcher; am start -n app.couchtv.launcher/.FromComputer $SETS" 2>&1) || true
+case "$STARTED" in
+  *Error*|*Exception*|*"does not exist"*|"") "$PY" "$T" shell "am force-stop app.couchtv.launcher; am start -n $HOME_ACT $SETS" ;;
+esac
 
 # The Home button watch (FireWatch.kt: it only sees which window came forward). The TV's own home
 # stays on, so at power on, and from the Home key on Google TV and Fire TV, the TV opens its own
@@ -262,7 +276,7 @@ fi
 # force-stop above, because Android drops a stopped app's watcher; the secure-settings grant lets
 # the app put it back itself after updates and reboots. undo.sh takes both away. If couch-tv itself
 # keeps crashing, the watch stands aside and the TV's own home stays (CrashGuard.kt).
-if echo "$present" | grep -qx -E "com.google.android.apps.tv.launcherx|com.google.android.tvlauncher|com.amazon.tv.launcher|com.quickplay.android.bellmediaplayer"; then
+if echo "$present" | grep -qx -E "com.google.android.apps.tv.launcherx|com.google.android.tvlauncher|com.google.android.leanbacklauncher|com.amazon.tv.launcher|com.quickplay.android.bellmediaplayer|np.com.geniussystems.android.atv.launcher"; then
   "$PY" "$T" shell "pm grant app.couchtv.launcher android.permission.WRITE_SECURE_SETTINGS" > /dev/null 2>&1 || true
   CUR=$("$PY" "$T" shell "settings get secure enabled_accessibility_services" | tr -d '\r')
   case ":$CUR:" in
@@ -284,6 +298,29 @@ if echo "$present" | grep -qx -E "com.google.android.apps.tv.launcherx|com.googl
   esac
   "$PY" "$T" shell "settings put secure accessibility_enabled 1"
   echo "     the Home button watch is on (the TV's own home may flash up, then couch-tv comes back)"
+fi
+
+# Remote buttons that open an app (home.app_keys in config.json, KeyWatch.kt): the TV hands such a
+# button to no app, so the accessibility service that sees keys first is switched on, only when the
+# list is not empty. Any other accessibility service already on is kept.
+if [ "$DRY" != 1 ] && "$PY" -c "import sys; sys.path.insert(0, '$ROOT/bridge'); import config; sys.exit(0 if config._home(config.CONFIG.get('home') or {}).get('app_keys') else 1)" 2>/dev/null; then
+  KEYWATCH=app.couchtv.launcher/.KeyWatch
+  "$PY" "$T" shell "pm grant app.couchtv.launcher android.permission.WRITE_SECURE_SETTINGS" > /dev/null 2>&1 || true
+  CUR=$("$PY" "$T" shell "settings get secure enabled_accessibility_services" | tr -d '\r')
+  # The force-stop above leaves a listed service showing as crashed and never rebound (issue #37, as for
+  # the Home watch): take it out of the list and put it back so Android binds it again.
+  REST=$(echo "$CUR" | tr ':' '\n' | grep -v -e KeyWatch -e '^null$' -e '^$' | paste -sd: - || true)
+  if [ -z "$REST" ]; then
+    "$PY" "$T" shell "settings delete secure enabled_accessibility_services" > /dev/null
+    NEW=$KEYWATCH
+  else
+    "$PY" "$T" shell "settings put secure enabled_accessibility_services $REST" > /dev/null
+    NEW="$REST:$KEYWATCH"
+  fi
+  sleep 2
+  "$PY" "$T" shell "settings put secure enabled_accessibility_services $NEW"
+  "$PY" "$T" shell "settings put secure accessibility_enabled 1"
+  echo "     the remote's app buttons are on (home.app_keys)"
 fi
 
 # Tell the bridge's daily guard what to keep switched off (a Google TV update can switch ambient
@@ -310,6 +347,25 @@ case "$("$PY" "$T" shell "dumpsys window | grep -m1 mCurrentFocus" 2>/dev/null |
   *app.couchtv.launcher*) ;;
   *) "$PY" "$T" shell "am start -n $HOME_ACT" > /dev/null 2>&1 || true; sleep 2 ;;
 esac
+
+# Seen twice on a Fire TV Cube (3rd gen, Fire OS 7.7): a few seconds after the force-stop and the
+# write above, enabled_accessibility_services was empty again and accessibility_enabled 0, so the
+# Home key stayed on Amazon's home until the two settings were written once more (the app's own
+# rebind, FireWatch.rebindIfUnbound, was ruled out: its write pattern alone leaves them intact).
+# Whatever clears them, a second write a little later holds, so look again and put them back.
+if [ -n "${WATCH:-}" ] && echo "$present" | grep -qx -E "com.google.android.apps.tv.launcherx|com.google.android.tvlauncher|com.google.android.leanbacklauncher|com.amazon.tv.launcher|com.quickplay.android.bellmediaplayer|np.com.geniussystems.android.atv.launcher"; then
+  for try in 1 2 3; do
+    sleep 5
+    CUR=$("$PY" "$T" shell "settings get secure enabled_accessibility_services" | tr -d '\r')
+    ON=$("$PY" "$T" shell "settings get secure accessibility_enabled" | tr -d '\r')
+    case ":$CUR:" in
+      *":$WATCH:"*|*":app.couchtv.launcher/app.couchtv.launcher.FireWatch:"*) [ "$ON" = 1 ] && break ;;
+    esac
+    echo "     the Home button watch had dropped off again (try $try): switching it back on"
+    REST=$(echo "$CUR" | tr ':' '\n' | grep -v -e FireWatch -e '^null$' -e '^$' | paste -sd: - || true)
+    "$PY" "$T" shell "settings put secure enabled_accessibility_services ${REST:+$REST:}$WATCH; settings put secure accessibility_enabled 1"
+  done
+fi
 
 echo "switched off (undo list): $LIST"
 cat "$LIST"

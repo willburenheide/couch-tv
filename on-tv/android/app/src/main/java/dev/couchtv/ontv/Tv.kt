@@ -64,16 +64,25 @@ object Tv {
         ctx.packageManager.getInstalledApplications(0).map { it.packageName }.toSet()
     } catch (e: Exception) { emptySet() }
 
-    private val LAUNCHER_ONLY = listOf("com.amazon.venezia", "com.audible.application.firetv")
+    val LAUNCHER_ONLY = listOf("com.amazon.venezia", "com.audible.application.firetv")
 
     fun tvLaunchables(): List<android.content.pm.ResolveInfo> {
+        val pm = ctx.packageManager
         val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
         // Fire TV's Appstore declares LAUNCHER, but no LEANBACK_LAUNCHER.
-        // Also Fire TV apps that declare only LAUNCHER (Audible, #238).
-        val extra = LAUNCHER_ONLY.flatMap {
-            ctx.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(it), 0)
+        // Also Fire TV apps that declare only LAUNCHER (Audible, #238) and packages in app order.
+        val launcherPkgs = LAUNCHER_ONLY.toMutableSet()
+        val saved = runCatching { Store.readJson("app-order.json") as? JSONObject }.getOrNull()
+        saved?.optJSONArray("order")?.let { order ->
+            for (i in 0 until order.length()) {
+                val pkg = order.optString(i)
+                if (pkg.isNotEmpty()) launcherPkgs.add(pkg)
+            }
         }
-        return (ctx.packageManager.queryIntentActivities(q, 0) + extra)
+        val extra = launcherPkgs.flatMap {
+            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(it), 0)
+        }
+        return (pm.queryIntentActivities(q, 0) + extra)
             .distinctBy { it.activityInfo.packageName }
     }
 
@@ -169,18 +178,27 @@ object Tv {
         return openInputs()
     }
 
-    /** The TV's own input list screen, where it has one. */
-    fun openInputs(): Boolean = INPUT_ACTIONS.asSequence().map { Intent(it) }
+    /** The TV's own input list screen, where it has one; on CVTE TVs, their input player (#320). */
+    fun openInputs(): Boolean = inputsIntent()?.let { runCatching { start(it) }.isSuccess } ?: false
+
+    /**
+     * The first input screen this TV has. CVTE TVs (StarSat and other Droidlogic builds) have no
+     * passthrough handler and no input list, only their own player, which opens on the last used
+     * input: its action first, then the TifLauncher app (it has no TV launcher entry).
+     */
+    private fun inputsIntent(): Intent? = INPUT_ACTIONS.asSequence().map { Intent(it) }
         .firstOrNull { ctx.packageManager.resolveActivity(it, 0) != null }
-        ?.let { runCatching { start(it) }.isSuccess } ?: false
+        ?: runCatching { ctx.packageManager.getLaunchIntentForPackage(CVTE_TIF_LAUNCHER) }.getOrNull()
 
     /** Where a TV keeps its input list screen (the same list as the TV home app's). */
     private val INPUT_ACTIONS = listOf(
         "android.settings.TV_INPUT_SETTINGS",           // some Android TV builds
         "com.android.tv.action.VIEW_INPUTS",            // the Live Channels input picker
         "com.google.android.tv.action.VIEW_INPUTS",
-        "android.media.tv.action.SETUP_INPUTS"          // the system list of TV inputs
+        "android.media.tv.action.SETUP_INPUTS",         // the system list of TV inputs
+        "com.cvte.intent.ACTION_TIF_PLAYER"             // CVTE's input player, on the last input (#320)
     )
+    private const val CVTE_TIF_LAUNCHER = "com.cvte.tiflauncher"
 
     /**
      * The TV's own settings. On Fire OS the plain Settings action goes through Amazon's home on its

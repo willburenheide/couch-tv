@@ -1,12 +1,12 @@
 # How couch-tv works
 
-How the TV home, the phone remote and the bridge work together, what stays private, and what couch-tv cannot do.
+How the TV home, the phone remote and the bridge work together, what stays private, and what couch-tv leaves out.
 
 On this page:
 
 - [How it fits together](#how-it-fits-together)
 - [The parts](#the-parts)
-- [Two TVs, one show (experimental)](#two-tvs-one-show-experimental)
+- [Two TVs, one show](#two-tvs-one-show)
 - [Privacy and safety](#privacy-and-safety)
 - [Limits](#limits)
 
@@ -45,26 +45,28 @@ protocol and ADB.
 
 Each TV has its own guide in [the docs index](README.md).
 
-## Two TVs, one show (experimental)
+## Two TVs, one show
 
 Two Android TVs or Google TVs can be started on the same show within a few hundredths of a second of
 each other, so two rooms do not echo. It needs a small helper app on each TV and a computer to run
-one command. It has only been tried on two TVs, with YouTube and Netflix, and Samsung, LG, Roku and VIDAA
-cannot do it. Read [docs/SYNC.md](SYNC.md) first.
+one command. It has run on two TVs, with YouTube and Netflix, and it needs Android TV at both ends; Samsung, LG, Roku and VIDAA
+are not that. Read [docs/SYNC.md](SYNC.md) first.
 
 ## Privacy and safety
 
-- **Privacy clean (Beta, opt in).** couch-tv replaces the ad filled home, and with `PRIVACY=1`
+- **Privacy clean (opt in).** couch-tv replaces the ad filled home, and with `PRIVACY=1`
   `apply.sh` also switches off known tracking, ad and ACR apps it can find on your TV, reversibly
   (`pm disable-user`; `undo.sh` switches them back on). It never touches the TV's home, setup, the
   remote or Keep watching. It does not remove all tracking: see [PRIVACY.md](PRIVACY.md)
-  for what it switches off by brand, what it cannot do, and the TV menu switches to turn off yourself.
+  for what it switches off by brand, what it leaves out, and the TV menu switches to turn off yourself.
   ```sh
   TV_IP=<your tv address> PRIVACY=1 DRY_RUN=1 sh tv-home/tools/apply.sh   # see what it would do
   TV_IP=<your tv address> APK=couch-tv-home.apk PRIVACY=1 sh tv-home/tools/apply.sh
   ```
 - Your settings are in `config.json`, your secrets in `.env`, your data in `bridge/data/`. All
   three are ignored by git.
+- On a Samsung with a bridge, for an app couch-tv has no logo for, the bridge sends that app's name
+  to Apple's public app search to find its picture ([SAMSUNG.md](SAMSUNG.md#app-pictures)).
 - Before you push a fork, run `scripts/privacy-scan.sh`. It checks for private addresses, emails,
   phone numbers, MAC addresses, home network names and secrets, in the files and the git history.
   You can also give it a file of your own words to block: `scripts/privacy-scan.sh my-denylist.txt`
@@ -84,11 +86,11 @@ cannot do it. Read [docs/SYNC.md](SYNC.md) first.
 
 - Google TV and Android TV run everything. Fire TV (Fire OS) runs all three options, with Amazon's
   home flashing up first. Samsung runs it as an app, with a computer that stays on, and LG the
-  same way (run on thirteen real LGs so far). Roku is built the same way and has run as a channel on one real Roku TV, but not yet with the bridge.
+  same way (run on thirteen real LGs so far). Roku is built the same way and has run as a channel on two real Roku TVs, and the bridge is built for it; tell us how the bridge goes on yours.
   Developer mode has to be on.
 - A Google TV update can switch ambient mode back on. Option B's bridge checks once a day and
   switches it off again; with option A, run `apply.sh` again. couch-tv never switches the Google
   home off.
-- Some apps will not open a show directly. They open the app instead. See `bridge/DEEPLINKS.md`.
+- Some apps open the app, not the show. See `bridge/DEEPLINKS.md`.
 - The bridge's own messages (errors, notes) are in English in every language.
 - No support promise. It works on the TVs it was built on. Your TV may differ.

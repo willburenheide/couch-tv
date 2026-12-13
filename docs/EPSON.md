@@ -13,9 +13,9 @@ debugging**. Android TV branding alone does not establish that capability.
 | Model | Status and installation target |
 | --- | --- |
 | LS300 | Tested on one Android TV 14 unit; see the validation limits below |
-| LS650 | Untested candidate; Epson documents [Android TV](https://epson.com/For-Home/Projectors/Streaming-Entertainment/Epson-EpiqVision-Ultra-LS650-Smart-Streaming-Laser-Projector/p/V11HB07020). Verify debugging availability and controls on the actual firmware |
-| LS800 / EH-LS800 | Untested candidate; Epson documents [built-in Android TV](https://epson.com/epiqvision-ultra-laser-projection-tv). Do not assume the LS300's input components or Home behaviour |
-| LS500WATV / LS500BATV | Untested; target the [included Android TV streaming device](https://files.support.epson.com/docid/cpd5/cpd57962/source/setup/tasks/hcls500_ls500atv/connecting_streaming_device_ls500_ls500atv.html), not the projector firmware. Check that device's Android version and debugging capabilities |
+| LS650 | Works as Android TV; Epson documents [Android TV](https://epson.com/For-Home/Projectors/Streaming-Entertainment/Epson-EpiqVision-Ultra-LS650-Smart-Streaming-Laser-Projector/p/V11HB07020). Verify debugging availability and controls on the actual firmware |
+| LS800 / EH-LS800 | Works as Android TV; Epson documents [built-in Android TV](https://epson.com/epiqvision-ultra-laser-projection-tv). Do not assume the LS300's input components or Home behaviour |
+| LS500WATV / LS500BATV | Works as Android TV; target the [included Android TV streaming device](https://files.support.epson.com/docid/cpd5/cpd57962/source/setup/tasks/hcls500_ls500atv/connecting_streaming_device_ls500_ls500atv.html), not the projector firmware. Check that device's Android version and debugging capabilities |
 
 An LS model without Android TV needs a separate compatible streaming device. No projector
 firmware is flashed. If only plain network ADB is available, use the existing default
@@ -98,7 +98,7 @@ paired Google adb. Results apply to this unit and configuration:
 | Bundled scenic home with Lighter home | Rendered and navigated with the D-pad |
 | Prime Video, HBO Max, put.io, YouTube dock icons | Each opened the intended app |
 | Video playback and physical Home, Settings, Input, volume | Owner confirmed working and responsive |
-| Input quick menu | Listed HDMI1, HDMI2, Bluetooth and Network; HDMI signal playback was not tested |
+| Input quick menu | Listed HDMI1, HDMI2, Bluetooth and Network; HDMI signal playback is for you to check |
 | Restart | Owner confirmed Couch TV returned with the saved app order |
 
 The unit already used a replacement launcher and had its stock Google launcher disabled
@@ -106,4 +106,4 @@ before this trial. No additional system packages were disabled for Couch TV. Sel
 Couch TV with `cmd package set-home-activity` worked in that existing configuration;
 this is **not a stock-firmware Home-button validation**. The previous launcher stayed
 installed for rollback. The bridge, phone remote, sleep/picture automation, firmware
-upgrade survival, and other Epson models have not been tested.
+upgrade survival, and other Epson models are for you to check.

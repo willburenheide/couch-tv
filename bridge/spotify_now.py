@@ -185,3 +185,5 @@ async def now_playing():
         except Exception as e:   # network blip or a refused renewal: keep the last reading
             log.warning("Spotify now playing failed: %s", e)
         return _cache["item"]
+
+

@@ -35,7 +35,8 @@ import android.view.accessibility.AccessibilityEvent
  * `tools/tv_app.py home`). They also grant WRITE_SECURE_SETTINGS, because Android drops the
  * watcher whenever the app is stopped or updated: with that grant the app puts it back by itself
  * (at start, after an update, after a reboot). The undo takes both away. It only sees which window
- * came forward and reads no screen content.
+ * came forward and reads no screen content. On a TCL with the Google TV home installed it also owns
+ * WakeMask, a black overlay over the wake from standby (see docs/TROUBLESHOOTING.md).
  *
  * If couch-tv itself keeps crashing (CrashGuard), the watch stands aside and leaves the TV's own
  * home on screen, so a broken couch-tv can never hold the TV in a loop.
@@ -43,6 +44,7 @@ import android.view.accessibility.AccessibilityEvent
 class FireWatch : AccessibilityService() {
     private var last = 0L
     private val handler = Handler(Looper.getMainLooper())
+    private var wakeMask: WakeMask? = null
     /** True while the latest window change this service saw was the TV's own home (events only, no screen reading). */
     private var stockInFront = false
     /** That home is Amazon's: see [moveToFront]. */
@@ -122,6 +124,7 @@ class FireWatch : AccessibilityService() {
 
     private fun woke(why: String, before: String?) {
         if (CrashGuard.standingAside(this)) return
+        if (!WakeReturn.enabled(this)) return   // "Open Couch TV when the TV comes on" is Off
         val ours = before == packageName || before in STOCK_HOMES
         Log.i("couchtv.firewatch", "$why (in front before: $before)" + if (ours) ": couch-tv in front" else ": left as it was")
         if (!ours) return
@@ -137,12 +140,12 @@ class FireWatch : AccessibilityService() {
 
     override fun onInterrupt() {}
 
-    /** home.catch_home_key (or Xiaomi), read when the service binds; apply.sh rebinds it after a config change. */
+    /** home.catch_home_key, or a TV that always needs it ([catchesHomeKey]), read when the service binds; apply.sh rebinds it after a config change. */
     @Volatile private var catchHome = false
 
-    /** Xiaomi TVs (issue #54), and any TV whose config.json sets home.catch_home_key: the Home press
-     *  opens couch-tv straight away, so the TV's own home never flashes up first. Every other TV's
-     *  Home key is left exactly as before. */
+    /** Xiaomi (issue #54), KTC/JVC, Sony and the others in [catchesHomeKey], and any TV whose config.json sets
+     *  home.catch_home_key: the Home press opens couch-tv straight away, so the TV's own home never flashes up
+     *  first. Every other TV's Home key is left exactly as before. */
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (!catchHome) return false
         val homeKey = event.keyCode == KeyEvent.KEYCODE_HOME ||
@@ -156,8 +159,8 @@ class FireWatch : AccessibilityService() {
 
     override fun onServiceConnected() {
         connected = true
-        // Key filtering is switched on at run time, only on Xiaomi or with home.catch_home_key, so no
-        // other TV sees key presses here.
+        runCatching { clearDeclined(applicationContext) }   // bound again: the person switched it on (we never switch it on against a no)
+        // Key filtering is switched on at run time, only where the Home key is caught, so no other TV sees key presses here.
         catchHome = catchesHome(this)   // read once: every key on the TV passes through onKeyEvent
         if (catchHome) runCatching {
             serviceInfo = serviceInfo.also { it.flags = it.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS }
@@ -179,9 +182,16 @@ class FireWatch : AccessibilityService() {
         // already in front). Other Google TVs are left alone: one can start on an HDMI input or
         // live TV, and that must never be covered.
         if ((android.os.Build.MANUFACTURER.equals("Amazon", ignoreCase = true) || TclPlaceholderInput.isTcl()) &&
-            SystemClock.elapsedRealtime() < BOOT_WINDOW_MS && !CrashGuard.standingAside(this)) {
+            SystemClock.elapsedRealtime() < BOOT_WINDOW_MS && !CrashGuard.standingAside(this) && WakeReturn.enabled(this)) {
             Log.i("couchtv.firewatch", "bound just after a restart: putting couch-tv in front")
-            runCatching { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            runCatching { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(WakeRules.EXTRA_OWN_OPEN, true)) }
+        }
+        wakeMask?.close()
+        wakeMask = WakeMask.start(this, handler)
+        // Every Android TV: come back when the TV is switched on, if couch-tv or the TV's own home was in front when it went off (WakeReturn)
+        runCatching {
+            WakeReturn.ensureReceiver(this)   // one receiver for the process (also started by App), so a wake is known with the watch off
+            if (SystemClock.elapsedRealtime() < BOOT_WINDOW_MS) WakeReturn.onWake(this, true)   // bound just after a restart
         }
     }
 
@@ -189,20 +199,40 @@ class FireWatch : AccessibilityService() {
         connected = false
         runCatching { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) }
         runCatching { unregisterReceiver(dreamEnded) }
+        // Android unbinds the service when the person switches it off in Accessibility (screen on). A force stop or a crash kills the
+        // process with no unbind, and a standby kill happens with the screen off, so those are not the person's no (row 24, 4 Dec review).
+        val screenOn = runCatching { getSystemService(android.os.PowerManager::class.java)?.isInteractive == true }.getOrDefault(false)
+        val nowMs = SystemClock.elapsedRealtime(); val app = applicationContext
+        // Only the TV's own Accessibility settings screen, seen just before the unbind, makes it the person's no (a rewrite of the list by the
+        // Helper, Setup, another app or a boot tool is not), and only if the entry is still missing a few seconds later.
+        val onSettings = lastWindowPkg != null && lastWindowPkg == accessibilitySettingsPackage(app)
+        if (unbindMayBeChoice(screenOn, nowMs - ownChangeAt, onSettings, nowMs - lastWindowAt))
+            handler.postDelayed({ if (confirmChoice(listed(app))) runCatching { markDeclined(app) } }, CONFIRM_MS)
         handler.removeCallbacks(recheck)
         handler.removeCallbacks(dreamHomeFallback)
         recheckPending = false
         homeFromDream = false
+        wakeMask?.close()
+        wakeMask = null
         return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        wakeMask?.close()
+        super.onDestroy()
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = e.packageName?.toString()
+        lastWindowPkg = pkg; lastWindowAt = SystemClock.elapsedRealtime()   // for onUnbind: was the Accessibility settings screen the last window?
         // Fibe opened from couch-tv's own tile stays open (see [fibeOpenedNow]). Once any other window
         // comes forward, after the launch has settled, Fibe is only ever replaced again by a new open.
         if (pkg != BELL_FIBE_HOME && pkg != null && fibeOpenedOnPurpose && !fibeInGrace()) fibeOpenedOnPurpose = false
-        stockInFront = isStockHome(pkg, e.className?.toString()) &&
+        val cls = e.className?.toString()
+        WakeReturn.seen(this, pkg)
+        wakeMask?.windowChanged(pkg, cls)
+        stockInFront = isStockHome(pkg, cls) &&
             !(pkg == AMAZON_HOME && settingsAllowed()) &&
             !(pkg == BELL_FIBE_HOME && fibeOpenedOnPurpose)
         // Kept for the re-check (#175): a window event from an app that is closing arrives after the
@@ -215,6 +245,8 @@ class FireWatch : AccessibilityService() {
         amazonInFront = stockInFront && e.packageName?.toString() == AMAZON_HOME
         if (!stockInFront) return
         if (CrashGuard.standingAside(this)) return
+        // "Open Couch TV when the TV comes on" is Off: the TV's own home coming up right after a wake is the TV waking, not a Home press
+        if (WakeReturn.ignoreHomeNow(this)) { Log.i("couchtv.firewatch", "the TV's own home right after a wake, and the switch is Off: left alone"); return }
         if (now < wakeUntil && wakeBacks < WAKE_MAX_BACK) {
             wakeBacks++
             Log.i("couchtv.firewatch", "the TV's own home came forward again just after the wake: couch-tv back in front")
@@ -254,7 +286,7 @@ class FireWatch : AccessibilityService() {
     }
 
     private fun startHome() {
-        runCatching { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        runCatching { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(WakeRules.EXTRA_OWN_OPEN, true)) }
     }
 
     /**
@@ -287,6 +319,7 @@ class FireWatch : AccessibilityService() {
     class Restore : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (i.action == Intent.ACTION_MY_PACKAGE_REPLACED) CrashGuard.reset(c)   // a new version gets a fresh try
+            if (i.action == Intent.ACTION_BOOT_COMPLETED) WakeReturn.onWake(c, true)   // restart: couch-tv comes back if it was in front (a window start needs the watch or Display over other apps)
             runCatching { ensure(c) }
         }
     }
@@ -294,6 +327,70 @@ class FireWatch : AccessibilityService() {
     companion object {
         /** Set while Android has this service bound. */
         @Volatile var connected = false
+
+        private const val PREFS = "couchtv_firewatch"
+        private const val DECLINED = "watch_declined"
+        /** Within this long of our own write to the accessibility list, an unbind is our own rebind, not the person. */
+        const val OWN_CHANGE_MS = 15_000L
+        @Volatile var ownChangeAt = -1_000_000L
+        /** Call right before this app takes the watch out of Android's list and puts it back. */
+        fun ownChange() { ownChangeAt = SystemClock.elapsedRealtime() }
+
+        /** The person turned the watch off (unbound with the screen on, or Couch TV's own switch): it is never switched back on by itself. */
+        fun declined(c: Context): Boolean = runCatching { c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(DECLINED, false) }.getOrDefault(false)
+        fun markDeclined(c: Context) { c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(DECLINED, true).apply() }
+        /** The person switched it on again (Couch TV's own switch, or Accessibility): the watch is wanted again. */
+        fun clearDeclined(c: Context) { c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(DECLINED, false).apply() }
+
+        /** The last window this watch saw (its package) and when: the person switching it off in Accessibility is the last thing on screen before the unbind. */
+        @Volatile var lastWindowPkg: String? = null
+        @Volatile var lastWindowAt = 0L
+        /** The unbind follows the TV's Accessibility settings screen within this long. */
+        const val SETTINGS_WINDOW_MS = 30_000L
+        /** And the entry must still be missing this long after the unbind (an outside put back is at once). */
+        const val CONFIRM_MS = 5_000L
+
+        /** The package the TV's Accessibility settings screen belongs to, found at run time (it differs between TVs). */
+        fun accessibilitySettingsPackage(c: Context): String? = runCatching {
+            c.packageManager.resolveActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), 0)?.activityInfo?.packageName
+        }.getOrNull()
+
+        /**
+         * The watch was unbound: could that be the person switching it off? Only with the screen on, not our own rebind, the TV's Accessibility
+         * settings screen the last window seen, and within [SETTINGS_WINDOW_MS] of it. [confirmChoice] decides five seconds later.
+         */
+        fun unbindMayBeChoice(screenOn: Boolean, sinceOwnChangeMs: Long, lastWindowWasAccessibilitySettings: Boolean, sinceLastWindowMs: Long): Boolean =
+            screenOn && sinceOwnChangeMs > OWN_CHANGE_MS && lastWindowWasAccessibilitySettings && sinceLastWindowMs in 0..SETTINGS_WINDOW_MS
+
+        /** Still missing from Android's list a few seconds later: the person's no. Put back by somebody else: not. */
+        fun confirmChoice(listedAgain: Boolean): Boolean = !listedAgain
+
+        /** Is the watch in Android's list of switched on accessibility services? */
+        fun listed(c: Context): Boolean = runCatching {
+            (Settings.Secure.getString(c.contentResolver, "enabled_accessibility_services") ?: "").split(':')
+                .any { it == "${c.packageName}/${FireWatch::class.java.name}" || it == "${c.packageName}/.FireWatch" }
+        }.getOrDefault(false)
+
+        /** What the computer's `watch_back` message is answered with: "declined" (the person turned it off), "on" (listed), or "off" (could not be put back here). */
+        fun watchBackAnswer(declined: Boolean, listedAfter: Boolean, connected: Boolean): String = when { declined -> "declined"; listedAfter && connected -> "on"; else -> "off" }
+
+        /**
+         * Couch TV Setup's Helper found the watch missing (Android takes it out of the list when the app is force stopped) and asks
+         * for it back through SetupLink, which also starts a stopped app with no screen. Never against the person's own off.
+         */
+        fun watchBack(c: Context): String {   // blocks about 6 s at most (a foreground broadcast has 10 s, cold start included): call it from a worker thread (SetupLink's goAsync)
+            if (declined(c)) return watchBackAnswer(true, false, false)
+            ensure(c)
+            var bound = waitConnected(3_000)
+            // listed but not bound (a stopped app): take it out and put it back once (2 s), then look again; not bound by about 6 s in total is "off"
+            if (!bound && listed(c)) { rebindNow(c); bound = waitConnected(1_000) }
+            return watchBackAnswer(false, listed(c), connected)
+        }
+        private fun waitConnected(ms: Long): Boolean {
+            val end = System.nanoTime() + ms * 1_000_000L   // real time, not the device clock
+            while (!connected && System.nanoTime() < end) Thread.sleep(150)
+            return connected
+        }
         private const val FRONT_CHECK_MS = 800L   // Android 10: how long to wait before checking the move worked
         private const val DEBOUNCE_MS = 1200L   // one jump per press, not one per event
         private const val BOOT_WINDOW_MS = 2 * 60_000L
@@ -310,20 +407,25 @@ class FireWatch : AccessibilityService() {
          */
         fun rebindIfUnbound(c: Context) {
             if (connected) return
+            Thread { rebindNow(c) }.start()
+        }
+
+        /** [rebindIfUnbound] on the calling thread (it sleeps 2 s between the two writes). */
+        fun rebindNow(c: Context) {
+            if (connected) return
             if (c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") != PackageManager.PERMISSION_GRANTED) return
-            Thread {
-                runCatching {
-                    val cr = c.contentResolver
-                    val me = "${c.packageName}/${FireWatch::class.java.name}"
-                    val list = (Settings.Secure.getString(cr, "enabled_accessibility_services") ?: "").split(':').filter { it.isNotEmpty() && it != "null" }
-                    if (list.none { it == me || it == "${c.packageName}/.FireWatch" } || connected) return@runCatching
-                    Log.i("couchtv.firewatch", "listed but not bound: rebinding the Home button watch")
-                    val rest = list.filter { it != me && it != "${c.packageName}/.FireWatch" }
-                    Settings.Secure.putString(cr, "enabled_accessibility_services", rest.joinToString(":"))
-                    Thread.sleep(2000)
-                    Settings.Secure.putString(cr, "enabled_accessibility_services", (rest + me).joinToString(":"))
-                }
-            }.start()
+            runCatching {
+                val cr = c.contentResolver
+                val me = "${c.packageName}/${FireWatch::class.java.name}"
+                val list = (Settings.Secure.getString(cr, "enabled_accessibility_services") ?: "").split(':').filter { it.isNotEmpty() && it != "null" }
+                if (list.none { it == me || it == "${c.packageName}/.FireWatch" } || connected) return@runCatching
+                Log.i("couchtv.firewatch", "listed but not bound: rebinding the Home button watch")
+                ownChange()
+                val rest = list.filter { it != me && it != "${c.packageName}/.FireWatch" }
+                Settings.Secure.putString(cr, "enabled_accessibility_services", rest.joinToString(":"))
+                Thread.sleep(2000)
+                Settings.Secure.putString(cr, "enabled_accessibility_services", (rest + me).joinToString(":"))
+            }
         }
 
         /**
@@ -349,16 +451,34 @@ class FireWatch : AccessibilityService() {
         // MiTV-MOOQ1's Mi-logo key reports BUTTON_5 with this scan code, not KEYCODE_HOME.
         private const val XIAOMI_MI_SCAN = 580
         private fun isXiaomi() = Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)
+        /** KTC builds the JVC 4K ISDB TV (Android 11): on it a double Home press opens the Google home and no window event follows. */
+        private fun isKtc() = Build.MANUFACTURER.equals("KTC", ignoreCase = true)
+        /** Sony BRAVIA (CT1, Google TV, Android 14): a double Home press left the Google home up, the same as KTC (#258). */
+        private fun isSony() = Build.MANUFACTURER.equals("Sony", ignoreCase = true)
+        /** Nokia Android TV 11 reports its manufacturer as "My": the same double Home race left tvlauncher up (#256). */
+        private fun isNokiaMy() = Build.MANUFACTURER.equals("My", ignoreCase = true)
+        /** Skyworth 4K Google TV Stick (Android 14): the same quick Home press race left the Google home up (#256). */
+        private fun isSkyworth() = Build.MANUFACTURER.equals("SkyworthDigital", ignoreCase = true)
+        /** Hisense Google TV (#202): Home from inside an app took ~3-5 s (app exit, Google home, then the swap). */
+        private fun isHisense() = Build.MANUFACTURER.equals("Hisense", ignoreCase = true)
+        /** Panasonic Android TV 10 (Vestel board, #202): the move to front is refused and the backup start waits out the 5 s app-switch delay. */
+        private fun isPanasonic() = Build.MANUFACTURER.equals("Panasonic", ignoreCase = true)
+        private fun catchesHomeKey() = isXiaomi() || isKtc() || isSony() || isNokiaMy() || isSkyworth() || isHisense() || isPanasonic()
         /** home.catch_home_key in the settings MainActivity keeps (prefs "home", key "config"). */
-        fun catchesHome(c: android.content.Context): Boolean = isXiaomi() || runCatching {
+        fun catchesHome(c: android.content.Context): Boolean = catchesHomeKey() || runCatching {
             org.json.JSONObject(c.getSharedPreferences("home", android.content.Context.MODE_PRIVATE).getString("config", null) ?: "{}")
                 .optJSONObject("home")?.optBoolean("catch_home_key", false) == true
         }.getOrDefault(false)
         const val GOOGLE_TV_HOME = "com.google.android.apps.tv.launcherx"
         const val ANDROID_TV_HOME = "com.google.android.tvlauncher"
+        /** Google's older Leanback launcher (Android TV 7 and 8, e.g. a Sony Bravia on Android 7.0). */
+        const val LEANBACK_HOME = "com.google.android.leanbacklauncher"
         /** Bell's Fibe TV app (Bell Streamer, Canada): its MainTvActivity is the box's HOME, and also its live TV. */
         const val BELL_FIBE_HOME = "com.quickplay.android.bellmediaplayer"
         private const val BELL_FIBE_ACTIVITY = "ca.bell.fiberemote.tv.MainTvActivity"
+        /** NetTV's launcher (Genius Systems, SEI Robotics NETTV box, Android 14): a privileged system HOME (#397). */
+        const val NETTV_HOME = "np.com.geniussystems.android.atv.launcher"
+        private const val NETTV_ACTIVITY = "np.com.geniussystems.android.stb.launcher.MainActivity"
         /** Fire OS's own Settings screen, opened by name (see [amazonSettings]). */
         const val AMAZON_SETTINGS = "$AMAZON_HOME.ui.MainSettingsActivity"
         /** Fire OS's Settings app package (the plain Settings action goes through it too). */
@@ -386,7 +506,7 @@ class FireWatch : AccessibilityService() {
          */
         fun fibeOpenedNow() { fibeSince = SystemClock.elapsedRealtime(); fibeOpenedOnPurpose = true }
         private fun fibeInGrace(): Boolean = SystemClock.elapsedRealtime() - fibeSince < FIBE_GRACE_MS
-        private val STOCK_HOMES = listOf(AMAZON_HOME, GOOGLE_TV_HOME, ANDROID_TV_HOME, BELL_FIBE_HOME)
+        private val STOCK_HOMES = listOf(AMAZON_HOME, GOOGLE_TV_HOME, ANDROID_TV_HOME, LEANBACK_HOME, BELL_FIBE_HOME, NETTV_HOME)
 
         /** Stock activities that the TV itself lists as a HOME screen (read when the service binds). */
         @Volatile var homeClasses: Set<String> = emptySet()
@@ -412,8 +532,10 @@ class FireWatch : AccessibilityService() {
             AMAZON_HOME -> cls == "$AMAZON_HOME.ui.HomeActivity_vNext" || cls == "$AMAZON_HOME.ui.HomeActivity" || (cls != null && cls in homes)
             GOOGLE_TV_HOME -> cls == "$GOOGLE_TV_HOME.home.HomeActivity" || cls == "$GOOGLE_TV_HOME.home.VanillaModeHomeActivity" || (cls != null && cls in homes)
             ANDROID_TV_HOME -> cls == "$ANDROID_TV_HOME.MainActivity" || (cls != null && cls in homes)
+            LEANBACK_HOME -> cls == "$LEANBACK_HOME.MainActivity" || (cls != null && cls in homes)
             // Fibe's other screens (players, settings) are not its home: only the HOME activity is replaced.
             BELL_FIBE_HOME -> cls == BELL_FIBE_ACTIVITY || (cls != null && cls in homes)
+            NETTV_HOME -> cls == NETTV_ACTIVITY || (cls != null && cls in homes)
             else -> false
         }
 
@@ -432,6 +554,7 @@ class FireWatch : AccessibilityService() {
 
         /** Puts the watcher back on, only where a computer granted secure settings and the TV has a stock home. */
         fun ensure(c: Context) {
+            if (declined(c)) return   // the person turned it off: never switched back on by itself
             if (c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") != PackageManager.PERMISSION_GRANTED) return
             if (STOCK_HOMES.none { p -> runCatching { c.packageManager.getPackageInfo(p, 0) }.isSuccess }) return
             runCatching {

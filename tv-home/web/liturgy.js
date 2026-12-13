@@ -175,7 +175,8 @@
   }
 
   // ------------------------------------------------------------------ NWS alerts
-  function wx() { var h = home(); return h && h.weather ? h.weather() : null; }
+  // null while no place is set (app.js WX_NONE): isFinite(null) is true, so a null place would ask for 0, 0
+  function wx() { var h = home(), w = h && h.weather ? h.weather() : null; return w && w.lat != null && w.lon != null ? w : null; }
 
   function refreshAlerts() {
     var w = wx();
